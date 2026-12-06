@@ -228,9 +228,10 @@ mod win_impl {
     unsafe fn read_pdh_array<F>(
         pdh: &PdhState,
         counter: isize,
+        min_val: f64,
         mut on_item: F,
     ) where
-        F: FnMut(&str, f64),
+        F: FnMut(&[u16], f64),
     {
         if counter == 0 {
             return;
@@ -266,19 +267,33 @@ mod win_impl {
             if item.fmt_value.c_status != 0 && item.fmt_value.c_status != 1 {
                 continue;
             }
-            if item.sz_name.is_null() {
+            let v = item.fmt_value.value.double_value;
+            if !v.is_finite() || v < min_val || item.sz_name.is_null() {
                 continue;
             }
             let mut len = 0usize;
             while *item.sz_name.add(len) != 0 && len < 512 {
                 len += 1;
             }
-            let name = String::from_utf16_lossy(std::slice::from_raw_parts(item.sz_name, len));
-            let v = item.fmt_value.value.double_value;
-            if v.is_finite() {
-                on_item(&name, v);
-            }
+            on_item(std::slice::from_raw_parts(item.sz_name, len), v);
         }
+    }
+
+    fn utf16_starts_with_ascii_ci(slice: &[u16], prefix: &[u8]) -> bool {
+        if slice.len() < prefix.len() {
+            return false;
+        }
+        slice[..prefix.len()]
+            .iter()
+            .zip(prefix.iter())
+            .all(|(&w, &b)| (w <= 0x7F) && (w as u8).to_ascii_lowercase() == b)
+    }
+
+    fn is_app_proc_instance(name_w: &[u16]) -> bool {
+        utf16_starts_with_ascii_ci(name_w, b"swiftplay")
+            || utf16_starts_with_ascii_ci(name_w, b"msedgewebview2")
+            || utf16_starts_with_ascii_ci(name_w, b"python")
+            || utf16_starts_with_ascii_ci(name_w, b"qjs")
     }
 
     fn sample_pdh_metrics(pids: &[u32]) -> (f32, Option<usize>) {
@@ -297,35 +312,48 @@ mod win_impl {
             if (pdh.collect)(pdh.query) != 0 {
                 return (0.0, None);
             }
-            let mut gpu_sum = 0.0f64;
-            read_pdh_array(pdh, pdh.gpu_counter, |name, v| {
-                if v > 0.0 && needles.iter().any(|n| name.contains(n)) {
-                    gpu_sum += v;
+            let mut engine_totals: HashMap<String, f64> = HashMap::new();
+            read_pdh_array(pdh, pdh.gpu_counter, 0.01, |name_w, v| {
+                let name = String::from_utf16_lossy(name_w);
+                if needles.iter().any(|n| name.contains(n)) {
+                    let eng_key = name
+                        .find("_luid_")
+                        .map(|idx| &name[idx..])
+                        .unwrap_or(name.as_str())
+                        .to_string();
+                    *engine_totals.entry(eng_key).or_insert(0.0) += v;
                 }
             });
+            let gpu_max = engine_totals.values().copied().fold(0.0f64, f64::max);
 
-            let mut inst_to_pid: HashMap<String, u32> = HashMap::new();
-            read_pdh_array(pdh, pdh.proc_id_counter, |name, v| {
-                if v > 0.0 {
-                    inst_to_pid.insert(name.to_string(), v.round() as u32);
+            let mut inst_to_pid: HashMap<String, u32> = HashMap::with_capacity(pids.len() * 2);
+            read_pdh_array(pdh, pdh.proc_id_counter, 1.0, |name_w, v| {
+                if !is_app_proc_instance(name_w) {
+                    return;
+                }
+                let pid = v.round() as u32;
+                if pid_set.contains(&pid) {
+                    inst_to_pid.insert(String::from_utf16_lossy(name_w), pid);
                 }
             });
 
             let mut priv_ws_bytes = 0usize;
             let mut found_ws = false;
-            read_pdh_array(pdh, pdh.proc_priv_ws_counter, |name, v| {
-                if v >= 0.0 {
-                    if let Some(&pid) = inst_to_pid.get(name) {
-                        if pid_set.contains(&pid) {
-                            found_ws = true;
-                            priv_ws_bytes = priv_ws_bytes.saturating_add(v as usize);
-                        }
+            if !inst_to_pid.is_empty() {
+                read_pdh_array(pdh, pdh.proc_priv_ws_counter, 0.0, |name_w, v| {
+                    if !is_app_proc_instance(name_w) {
+                        return;
                     }
-                }
-            });
+                    let name = String::from_utf16_lossy(name_w);
+                    if inst_to_pid.contains_key(&name) {
+                        found_ws = true;
+                        priv_ws_bytes = priv_ws_bytes.saturating_add(v as usize);
+                    }
+                });
+            }
 
             (
-                gpu_sum.min(100.0) as f32,
+                gpu_max.min(100.0) as f32,
                 if found_ws { Some(priv_ws_bytes) } else { None },
             )
         }

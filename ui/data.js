@@ -62,7 +62,6 @@ window.SP.PLATFORMS = [
   { id: "kick", label: "Kick", color: "#53FC18", inRotation: true },
   { id: "discord", label: "Discord", color: "#5865F2", inRotation: true },
   { id: "watchparty", label: "WatchParty", color: null, inRotation: true },
-  { id: "chats", label: "Chats privados", color: null, inRotation: true },
 ];
 
 window.SP.ANIM_SPEEDS = [0.5, 0.75, 1.0, 1.5, 2.0];

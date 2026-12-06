@@ -11,6 +11,16 @@ echo.
 taskkill /F /IM swiftplay-v2.exe >nul 2>&1
 timeout /t 1 /nobreak >nul
 
+if exist "src-tauri\target\release\swiftplay-v2.next.exe" (
+    echo Aplicando actualizacion preparada...
+    move /Y "src-tauri\target\release\swiftplay-v2.next.exe" "src-tauri\target\release\swiftplay-v2.exe" >nul
+    if not errorlevel 1 (
+        powershell -NoProfile -ExecutionPolicy Bypass -File "install_windows_v2.ps1" >nul 2>&1
+        start "" /D "%CD%\src-tauri\target\release" "%CD%\src-tauri\target\release\swiftplay-v2.exe"
+        exit /b 0
+    )
+)
+
 if exist ".git" (
     where git >nul 2>&1
     if not errorlevel 1 (
@@ -54,12 +64,24 @@ if errorlevel 1 (
 )
 
 echo Compilando SwiftPlay v2 ^(sin consola y optimizado^)...
-cargo build --release --manifest-path "src-tauri\Cargo.toml"
+set "SP_CARGO_TARGET=%LOCALAPPDATA%\SwiftPlay-v2\cargo_target"
+if not exist "%SP_CARGO_TARGET%" mkdir "%SP_CARGO_TARGET%" >nul 2>&1
+cargo build --release --manifest-path "src-tauri\Cargo.toml" --target-dir "%SP_CARGO_TARGET%"
 if errorlevel 1 (
     echo.
     echo [Error] Fallo la compilacion de SwiftPlay v2.
     if "%SILENT_MODE%"=="0" pause
     exit /b 1
+)
+
+if not exist "src-tauri\target\release" mkdir "src-tauri\target\release" >nul 2>&1
+copy /Y "%SP_CARGO_TARGET%\release\swiftplay-v2.exe" "src-tauri\target\release\swiftplay-v2.exe" >nul
+if exist "%SP_CARGO_TARGET%\release\WebView2Loader.dll" (
+    copy /Y "%SP_CARGO_TARGET%\release\WebView2Loader.dll" "src-tauri\target\release\WebView2Loader.dll" >nul
+) else (
+    for /f "delims=" %%d in ('dir /b /s "%SP_CARGO_TARGET%\release\build\WebView2Loader.dll" 2^>nul') do (
+        echo %%d | findstr /I "x64" >nul && copy /Y "%%d" "src-tauri\target\release\WebView2Loader.dll" >nul
+    )
 )
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "install_windows_v2.ps1"

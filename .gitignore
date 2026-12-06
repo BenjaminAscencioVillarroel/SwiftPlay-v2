@@ -1,5 +1,6 @@
 # Compilación Rust / Tauri
 src-tauri/target/
+src-tauri/target_stage/
 target/
 **/*.rs.bk
 *.pdb

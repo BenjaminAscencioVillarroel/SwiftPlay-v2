@@ -1,4 +1,14 @@
+mod discord_webview;
+mod hls_proxy;
+mod hotkeys;
+mod kick_service;
+mod live_chat;
+mod storage;
 mod sys_metrics;
+mod twitch_service;
+mod yt_auth;
+mod yt_service;
+mod ytm_service;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -311,11 +321,23 @@ fn sync_brand_icons(
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
+    hotkeys::shutdown_hotkeys();
+    discord_webview::close_discord(&app);
     if let Some(pf) = port_file_path() {
         let _ = fs::remove_file(pf);
     }
     app.exit(0);
     std::process::exit(0);
+}
+
+#[tauri::command]
+fn check_update_ready() -> bool {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join("swiftplay-v2.next.exe").exists();
+        }
+    }
+    false
 }
 
 #[tauri::command]
@@ -326,13 +348,38 @@ fn trigger_update_restart(app: AppHandle) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        if let Some(dir) = exe.parent() {
+            let next_exe = dir.join("swiftplay-v2.next.exe");
+            if next_exe.exists() {
+                let exe_s = exe.to_string_lossy().replace('\'', "''");
+                let next_s = next_exe.to_string_lossy().replace('\'', "''");
+                let pid = std::process::id();
+                let ps = format!(
+                    "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; \
+                    if ($p) {{ $p.WaitForExit(4000) | Out-Null }}; \
+                    Start-Sleep -Milliseconds 180; \
+                    if (Test-Path -LiteralPath '{next_s}') {{ Move-Item -Force -LiteralPath '{next_s}' -Destination '{exe_s}' }}; \
+                    Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue; \
+                    Start-Process -FilePath '{exe_s}'"
+                );
+                let _ = Command::new("powershell.exe")
+                    .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+                app.exit(0);
+                return Ok(());
+            }
+        }
+
         let mut repo_root = exe.parent().map(|p| p.to_path_buf());
         for _ in 0..5 {
             if let Some(ref cur) = repo_root {
                 let bat = cur.join("Actualizar_SwiftPlay_v2.bat");
                 if bat.exists() {
-                    // Abrir en terminal visible para feedback del .bat
                     let _ = Command::new("cmd.exe")
                         .args(["/C", "start", "Actualizando SwiftPlay v2", "cmd.exe", "/C", &bat.to_string_lossy(), "--silent"])
                         .current_dir(cur)
@@ -355,12 +402,10 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     {
         win32::set_app_user_model_id(APP_USER_MODEL_ID);
-        if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
-            std::env::set_var(
-                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                "--disable-gpu-compositing --js-flags=--max-old-space-size=64 --disable-features=msSmartScreenProtection,Translate,OptimizationHints,msEdgeShoppingAssist --disable-background-networking",
-            );
-        }
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--js-flags=--max-old-space-size=384 --disable-features=msSmartScreenProtection,Translate,OptimizationHints,msEdgeShoppingAssist --disable-background-networking",
+        );
     }
 
     if try_focus_existing_instance() {
@@ -427,10 +472,19 @@ pub fn run() {
                 .build(app)?;
 
             app.manage(TrayState(tray));
+            let initial_hotkeys = storage::load_app_state()
+                .map(|s| s.global_hotkeys)
+                .unwrap_or_default();
+            hotkeys::start_hotkeys(app.handle().clone(), initial_hotkeys);
             Ok(())
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed = event {
+                hotkeys::shutdown_hotkeys();
+                discord_webview::close_discord(window.app_handle());
+                let _ = live_chat::close_live_chat();
+                let _ = hls_proxy::hls_proxy_stop();
+                yt_service::shutdown_ytdlp_worker();
                 if let Some(pf) = port_file_path() {
                     let _ = fs::remove_file(pf);
                 }
@@ -441,9 +495,47 @@ pub fn run() {
             ping_v2,
             sync_brand_icons,
             quit_app,
+            check_update_ready,
             trigger_update_restart,
             get_app_metrics,
-            open_external_url
+            open_external_url,
+            storage::load_app_state,
+            storage::save_app_state,
+            twitch_service::twitch_get_streams,
+            twitch_service::twitch_get_channels_status,
+            twitch_service::twitch_search_channels,
+            twitch_service::twitch_resolve_stream,
+            kick_service::kick_get_streams,
+            kick_service::kick_get_channels_status,
+            kick_service::kick_search_channels,
+            kick_service::kick_resolve_stream,
+            hls_proxy::hls_proxy_stop,
+            live_chat::open_live_chat,
+            live_chat::close_live_chat,
+            yt_auth::yt_get_account_status,
+            yt_auth::yt_login_browser,
+            yt_auth::yt_cancel_login,
+            yt_auth::yt_logout,
+            yt_service::yt_get_home_feed,
+            yt_service::yt_search,
+            yt_service::yt_get_channel_page,
+            yt_service::yt_get_watch_meta,
+            yt_service::yt_resolve_stream,
+            yt_service::yt_prefetch_stream,
+            yt_service::yt_check_favorites_uploads,
+            ytm_service::ytm_get_home,
+            ytm_service::ytm_search,
+            ytm_service::ytm_get_library,
+            ytm_service::ytm_get_history,
+            ytm_service::ytm_get_radio,
+            ytm_service::ytm_get_playlist,
+            ytm_service::ytm_resolve_audio,
+            discord_webview::discord_open,
+            discord_webview::discord_set_bounds,
+            discord_webview::discord_hibernate,
+            discord_webview::discord_reload,
+            discord_webview::discord_is_mounted,
+            hotkeys::update_global_hotkeys
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar SwiftPlay v2");

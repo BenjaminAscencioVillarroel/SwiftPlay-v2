@@ -7,6 +7,21 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body class="bar-slim" data-theme="Obsidian">
+  <div id="sp-boot-splash" class="boot-splash">
+    <div class="boot-splash-card">
+      <div class="boot-splash-logo" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="52" height="52" fill="none">
+          <rect x="4" y="4" width="56" height="56" rx="16" fill="#13151A" stroke="#38B593" stroke-width="2.5"/>
+          <path d="M25 21L45 32L25 43V21Z" fill="#38B593"/>
+        </svg>
+      </div>
+      <div class="boot-splash-title">SwiftPlay</div>
+      <div class="boot-splash-status" id="boot-splash-status">Iniciando interfaz y precargando directos...</div>
+      <div class="boot-splash-track">
+        <div class="boot-splash-fill" id="boot-splash-bar" style="width:18%"></div>
+      </div>
+    </div>
+  </div>
   <div id="app">
     <aside id="rail"></aside>
     <main id="canvas-sheet">
@@ -15,9 +30,54 @@
       <footer id="bar-slim"></footer>
     </main>
   </div>
+  <div id="sp-mini-pip" class="mini-pip hidden" data-corner="br">
+    <div class="mini-pip-stage" id="sp-mini-pip-stage"></div>
+    <div class="mini-pip-overlay">
+      <div class="mini-pip-top">
+        <div class="mini-pip-head">
+          <span class="mini-pip-dot" id="mini-pip-dot"></span>
+          <span class="mini-pip-title" id="mini-pip-title">Directo</span>
+        </div>
+        <div class="mini-pip-top-btns">
+          <button class="mini-pip-btn" data-action="reopen-pip" title="Expandir [T]">⛶</button>
+          <button class="mini-pip-btn" data-action="stop-pip" title="Cerrar">✕</button>
+        </div>
+      </div>
+      <div class="mini-pip-bottom">
+        <div class="mini-pip-vol-wrap" id="pip-vol-wrap">
+          <div class="mini-pip-vol-pop" id="pip-vol-pop">
+            <span class="mini-pip-vol-pct" id="pip-vol-pct">75%</span>
+            <input class="mini-pip-vol" id="pip-vol-slider" type="range" min="0" max="100" value="75" data-vol="video" />
+            <button class="mini-pip-btn xs" id="pip-mute-btn" data-action="toggle-video-mute" title="Silenciar [M]">🔊</button>
+          </div>
+          <button class="mini-pip-btn sm" id="pip-vol-toggle" data-action="toggle-pip-vol" title="Volumen">🔊</button>
+        </div>
+        <div class="mini-pip-seek-wrap" id="pip-seek-wrap" style="display:none">
+          <input class="mini-pip-seek" id="pip-seek-slider" type="range" min="0" max="1000" value="0" data-seek="video" />
+          <span class="mini-pip-time" id="pip-cur-time">0:00</span>
+        </div>
+        <button class="mini-pip-live" id="pip-live-badge" data-action="seek-live-edge" title="Sincronizar con el directo">
+          <span class="mini-pip-dot live-pulse" id="pip-live-dot"></span> EN VIVO · ⟲
+        </button>
+      </div>
+    </div>
+    <div class="mini-pip-edge-prog" id="pip-edge-prog" style="display:none"><span id="pip-edge-prog-fill"></span></div>
+    <div class="mini-pip-resize" id="mini-pip-resize"></div>
+  </div>
+  <div id="sp-pip-peek" class="pip-reopen-peek hidden">
+    <button class="pip-peek-main" data-action="reopen-closed-pip" title="Volver a abrir último stream/video">
+      <span class="pip-peek-sq">↺</span>
+      <span class="pip-peek-label" id="pip-peek-label">Reabrir</span>
+    </button>
+    <button class="pip-peek-x" data-action="dismiss-closed-pip" title="Descartar">✕</button>
+  </div>
+  <audio id="sp-yt-audio" preload="auto"></audio>
+  <audio id="sp-music-audio" preload="auto"></audio>
+  <div id="sp-toast-wrap" class="sp-toast-wrap"></div>
   <div id="modal-backdrop">
     <div id="modal-box" role="dialog" aria-modal="true"></div>
   </div>
+  <script defer src="hls.min.js"></script>
   <script defer src="data.js"></script>
   <script defer src="views.js"></script>
   <script defer src="app.js"></script>
