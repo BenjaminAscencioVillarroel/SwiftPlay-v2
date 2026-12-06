@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SwiftPlay</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="bar-slim" data-theme="Obsidian">
+  <div id="app">
+    <aside id="rail"></aside>
+    <main id="canvas-sheet">
+      <header id="top-bar" data-tauri-drag-region></header>
+      <section id="content-area"></section>
+      <footer id="bar-slim"></footer>
+    </main>
+  </div>
+  <div id="modal-backdrop">
+    <div id="modal-box" role="dialog" aria-modal="true"></div>
+  </div>
+  <script defer src="data.js"></script>
+  <script defer src="views.js"></script>
+  <script defer src="app.js"></script>
+</body>
+</html>

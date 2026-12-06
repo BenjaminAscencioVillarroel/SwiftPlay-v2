@@ -1,0 +1,37 @@
+# Compilación Rust / Tauri
+src-tauri/target/
+target/
+**/*.rs.bk
+*.pdb
+*.exe
+*.dll
+
+# Binarios multimedia locales pesados (libmpv, ffmpeg, ffprobe)
+bin/
+
+# Datos locales de usuario, cachés y credenciales (nunca subir al repo)
+data/
+*.dpapi
+*.dpapi.tmp
+*cookies*.txt
+account_profile.json
+config.json
+state.json
+*.db
+*.db-wal
+*.db-shm
+*.log
+logs/
+.env
+.env.*
+
+# Node / herramientas web temporales
+node_modules/
+.wrangler/
+
+# Sistema / editores
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
