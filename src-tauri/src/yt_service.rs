@@ -1266,7 +1266,6 @@ fn find_ytdlp_python() -> Option<PathBuf> {
                 for cand in [
                     d.join("python").join("python.exe"),
                     d.join(".venv").join("Scripts").join("python.exe"),
-                    d.join("SwiftPlay").join(".venv").join("Scripts").join("python.exe"),
                 ] {
                     if cand.exists() {
                         return Some(cand);
@@ -1278,7 +1277,7 @@ fn find_ytdlp_python() -> Option<PathBuf> {
             }
         }
     }
-    let fallback = PathBuf::from(r"C:\Users\benja\Desktop\Proyectos\SwiftPlay\.venv\Scripts\python.exe");
+    let fallback = PathBuf::from(r"C:\Users\benja\Desktop\Proyectos\SwiftPlay-v2\.venv\Scripts\python.exe");
     if fallback.exists() {
         return Some(fallback);
     }

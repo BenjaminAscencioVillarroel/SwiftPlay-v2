@@ -130,6 +130,9 @@ pub struct PersistedState {
     pub yt_history: Vec<LastMediaState>,
     pub yt_progress: HashMap<String, YtResumePos>,
     pub global_hotkeys: GlobalHotkeysConfig,
+    pub discord_auto_connect: bool,
+    pub discord_notify_mode: String,
+    pub discord_allowed_channels: Vec<String>,
 }
 
 impl Default for PersistedState {
@@ -159,6 +162,9 @@ impl Default for PersistedState {
             yt_history: Vec::new(),
             yt_progress: HashMap::new(),
             global_hotkeys: GlobalHotkeysConfig::default(),
+            discord_auto_connect: true,
+            discord_notify_mode: "all".to_string(),
+            discord_allowed_channels: Vec::new(),
         }
     }
 }
@@ -212,6 +218,20 @@ fn sanitize_state(mut st: PersistedState) -> PersistedState {
         entries.truncate(200);
         st.yt_progress = entries.into_iter().collect();
     }
+    if !matches!(
+        st.discord_notify_mode.as_str(),
+        "all" | "dms" | "dms_and_channels" | "off"
+    ) {
+        st.discord_notify_mode = "all".to_string();
+    }
+    let mut ch_out = Vec::with_capacity(st.discord_allowed_channels.len());
+    for raw in st.discord_allowed_channels {
+        let c = raw.trim().to_string();
+        if !c.is_empty() && !ch_out.iter().any(|x: &String| x.eq_ignore_ascii_case(&c)) {
+            ch_out.push(c);
+        }
+    }
+    st.discord_allowed_channels = ch_out;
     st
 }
 

@@ -69,6 +69,9 @@
     notifyFavLive: true,
     notifySoundEnabled: true,
     notifySoundVolume: 45,
+    discordAutoConnect: true,
+    discordNotifyMode: "all",
+    discordAllowedChannels: [],
     playerError: "",
     liveStream: null,
     liveChatOpen: false,
@@ -118,6 +121,7 @@
     resumeMedia: null,
     lastMedia: null,
     updateReady: false,
+    updateSource: "",
     watchparty: {
       connected: true,
       myCode: "FINZ-4A9K",
@@ -209,9 +213,15 @@
   }
 
   function showYtUploadToast(rawItem) {
-    const wrap = document.getElementById("sp-toast-wrap");
-    if (!wrap || !rawItem) return;
+    if (!rawItem) return;
     const item = normalizeYtItem(rawItem);
+    if (state.ytFavFeed && Array.isArray(state.ytFavFeed.items) && !state.ytFavFeed.items.some((x) => x.id === item.id)) {
+      state.ytFavFeed.items.unshift(item);
+    }
+    state.alerts.add("youtube");
+    renderRail();
+    const wrap = document.getElementById("sp-toast-wrap");
+    if (!wrap) return;
     const el = document.createElement("div");
     el.className = "sp-toast";
     el.style.borderColor = "#FF0033";
@@ -220,9 +230,6 @@
     el.querySelector(".sp-toast-sub").textContent = item.title || "Subida reciente en YouTube";
     el.addEventListener("click", () => {
       el.remove();
-      if (state.ytFavFeed && Array.isArray(state.ytFavFeed.items) && !state.ytFavFeed.items.some((x) => x.id === item.id)) {
-        state.ytFavFeed.items.unshift(item);
-      }
       state.platform = "youtube";
       state.alerts.delete("youtube");
       openMedia(item.id, "video");
@@ -233,13 +240,32 @@
     }
     setTimeout(() => {
       if (el.parentNode) el.remove();
-    }, 7000);
+    }, 6500);
+  }
+
+  function showDiscordToast(payload) {
+    if (payload && payload.play_chime) {
+      playSoftChime();
+      const onDiscordVisible = state.platform === "discord" && !state.playerOpen;
+      if (!onDiscordVisible && !state.alerts.has("discord")) {
+        state.alerts.add("discord");
+        renderRail();
+      }
+    }
   }
 
   function showToastNotification(item) {
+    if (!item) return;
+    const platLabel = item.platform === "twitch" ? "Twitch" : "Kick";
+    const norm = normalizeLiveItem(item);
+    const feed = state.liveFeeds[item.platform];
+    if (feed && !feed.items.some((x) => x.id === norm.id)) {
+      feed.items.unshift(norm);
+    }
+    state.alerts.add(item.platform);
+    renderRail();
     const wrap = document.getElementById("sp-toast-wrap");
     if (!wrap) return;
-    const platLabel = item.platform === "twitch" ? "Twitch" : "Kick";
     const el = document.createElement("div");
     el.className = "sp-toast";
     el.innerHTML = `<div style="flex-shrink:0">${SP.platformIconSvg(item.platform, item.platform === "twitch" ? "#9146FF" : "#53FC18", 22)}</div><div style="min-width:0;flex:1"><div class="sp-toast-title"></div><div class="sp-toast-sub"></div></div>`;
@@ -247,12 +273,8 @@
     el.querySelector(".sp-toast-sub").textContent = item.game || item.title || "En directo";
     el.addEventListener("click", () => {
       el.remove();
-      const norm = normalizeLiveItem(item);
-      const feed = state.liveFeeds[item.platform];
-      if (feed && !feed.items.some((x) => x.id === norm.id)) {
-        feed.items.unshift(norm);
-      }
       state.platform = item.platform;
+      state.alerts.delete(item.platform);
       openMedia(norm.id, item.platform);
     });
     wrap.appendChild(el);
@@ -371,6 +393,9 @@
           notify_fav_live: state.notifyFavLive,
           notify_sound_enabled: state.notifySoundEnabled,
           notify_sound_volume: state.notifySoundVolume,
+          discord_auto_connect: Boolean(state.discordAutoConnect),
+          discord_notify_mode: state.discordNotifyMode || "all",
+          discord_allowed_channels: Array.isArray(state.discordAllowedChannels) ? state.discordAllowedChannels : [],
           twitch_favorites: Array.from(state.favorites.twitch),
           kick_favorites: Array.from(state.favorites.kick),
           youtube_favorites: Array.isArray(state.ytFavorites) ? state.ytFavorites : [],
@@ -2160,13 +2185,6 @@
   async function toggleTheater() {
     clearTimeout(stageClickTimer);
     stageClickTimer = null;
-    if (state.platform === "discord" && !state.playerOpen) {
-      if (state.fullscreen || fsTransitioning) await setFullscreen(false);
-      state.discordTheater = !state.discordTheater;
-      document.body.classList.toggle("dc-theater", state.discordTheater);
-      requestAnimationFrame(() => syncDiscordOverlay(false));
-      return;
-    }
     if (state.fullscreen || fsTransitioning) await setFullscreen(false);
     if (state.playerOpen && state.playerKind !== "music") {
       saveYtPlaybackProgress(true);
@@ -2345,7 +2363,7 @@
       <button class="rail-btn" data-open-modal="settings" aria-label="Ajustes">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       </button>
-      <button class="rail-btn ${state.updateReady ? "update-ready" : ""}" data-action="update-restart" aria-label="Actualizar y reiniciar" title="${state.updateReady ? "Nueva versión lista · Haz clic para reiniciar" : "Actualizar y reiniciar"}">
+      <button class="rail-btn ${state.updateReady ? "update-ready" : ""}" data-action="update-restart" aria-label="Actualizar y reiniciar" title="${state.updateReady ? (state.updateSource === "git" ? "Nuevos cambios en GitHub · Haz clic para actualizar y reiniciar" : "Nueva versión lista · Haz clic para reiniciar") : "Actualizar y reiniciar"}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
       </button>
       <div class="rail-metrics" id="rail-metrics" title="Cargando consumo de SwiftPlay v2...">
@@ -2828,6 +2846,35 @@
     }
   }
 
+  function autoConnectDiscordBackground() {
+    if (!state.discordAutoConnect || state.discordMounted || state.discordLoading || state.discordHibernated) {
+      return;
+    }
+    ensureDiscordEventListeners();
+    const shouldShowNow =
+      state.platform === "discord" &&
+      !state.playerOpen &&
+      !state.modal &&
+      !state.userMenuOpen &&
+      !state.fullscreen;
+    const rect = shouldShowNow ? getDiscordRect() : { x: 0, y: 0, width: 800, height: 600 };
+    state.discordLoading = true;
+    state.discordError = "";
+    if (state.platform === "discord") renderTopBar();
+    tauriInvoke("discord_open", { ...rect, visible: shouldShowNow })
+      .then(() => {
+        state.discordLoading = false;
+        state.discordMounted = true;
+        renderTopBar();
+        if (state.platform === "discord") {
+          requestAnimationFrame(() => syncDiscordOverlay(false));
+        }
+      })
+      .catch(() => {
+        state.discordLoading = false;
+      });
+  }
+
   function renderBottomBar() {
     const bar = document.getElementById("bar-slim");
     const show = state.musicActive && Boolean(state.playingMusic) && (!state.playerOpen || state.playerKind === "music") && !state.fullscreen;
@@ -2916,15 +2963,22 @@
         const idx = Math.max(0, rot.indexOf(state.platform));
         const next = rot[(idx + (key === "shift_tab" ? -1 : 1) + rot.length) % rot.length];
         switchPlatform(next, true);
+        try { window.focus(); } catch (_) {}
       } else if (key === "t") {
         toggleTheater();
+        try { window.focus(); } catch (_) {}
       } else if (key === "r") {
         toggleMusicPlayer();
+        try { window.focus(); } catch (_) {}
       } else if (key === "escape" && state.discordTheater) {
         state.discordTheater = false;
         document.body.classList.remove("dc-theater");
         requestAnimationFrame(() => syncDiscordOverlay(false));
       }
+    });
+
+    evApi.listen("discord-notify", (ev) => {
+      if (ev && ev.payload) showDiscordToast(ev.payload);
     });
   }
 
@@ -3062,6 +3116,37 @@
           <button class="subtab-pill" data-action="test-notify-sound">Probar</button>
         </div>
       </div>
+      <label class="color-pick-row" style="cursor:pointer">
+        <span style="font-size:13px">Conectar Discord automáticamente al iniciar</span>
+        <input type="checkbox" id="chk-discord-auto-connect" ${state.discordAutoConnect ? "checked" : ""} style="accent-color:var(--accent);width:17px;height:17px" />
+      </label>
+      <div class="color-pick-row">
+        <span style="font-size:13px">Notificaciones globales de Discord</span>
+        <select class="wp-select" id="sel-discord-notify-mode">
+          <option value="all" ${state.discordNotifyMode === "all" ? "selected" : ""}>Todo (MDs y canales activos)</option>
+          <option value="dms" ${state.discordNotifyMode === "dms" ? "selected" : ""}>Solo MDs</option>
+          <option value="dms_and_channels" ${state.discordNotifyMode === "dms_and_channels" ? "selected" : ""}>MDs + canales/servidores permitidos</option>
+          <option value="off" ${state.discordNotifyMode === "off" ? "selected" : ""}>Desactivadas</option>
+        </select>
+      </div>
+      ${state.discordNotifyMode === "dms_and_channels" ? `
+        <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;background:var(--surface2);border:1px solid var(--border)">
+          <div style="font-size:12px;color:var(--muted)">Escribe el nombre de un canal (ej: <b>#canal-1</b>) o servidor (ej: <b>Servidor 1</b>) para recibir también sus avisos junto con tus MDs:</div>
+          <div style="display:flex;gap:8px">
+            <input type="text" id="inp-dc-allow-ch" class="modal-input" placeholder="Ej: #general o Servidor 1..." style="flex:1;padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface1);color:var(--text);font-size:12.5px" />
+            <button type="button" class="subtab-pill" id="btn-dc-allow-add">Agregar</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">
+            ${(state.discordAllowedChannels || []).length
+              ? state.discordAllowedChannels.map((ch, i) => `
+                  <span style="display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;background:var(--surface1);border:1px solid var(--border);font-size:12px;color:var(--text)">
+                    <span>${esc(ch)}</span>
+                    <button type="button" data-dc-del-ch="${i}" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:12px;padding:0;line-height:1">✕</button>
+                  </span>
+                `).join("")
+              : `<span style="font-size:11.5px;color:var(--muted)">Sin canales extras agregados (actualmente solo MDs).</span>`}
+          </div>
+        </div>` : ""}
       <div style="font-size:12px;color:var(--muted);font-weight:700;margin-top:4px">WATCHPARTY Y OVERLAY FLOTANTE</div>
       <label class="color-pick-row" style="cursor:pointer">
         <span style="font-size:13px">Compartir qué estoy viendo o escuchando</span>
@@ -3160,6 +3245,69 @@
         renderModal();
       });
     }
+    const chkDcAuto = document.getElementById("chk-discord-auto-connect");
+    if (chkDcAuto) {
+      chkDcAuto.addEventListener("change", (e) => {
+        state.discordAutoConnect = e.target.checked;
+        scheduleSaveState();
+        if (state.discordAutoConnect && !state.discordMounted && !state.discordLoading && !state.discordHibernated) {
+          autoConnectDiscordBackground();
+        }
+      });
+    }
+    const selDcMode = document.getElementById("sel-discord-notify-mode");
+    if (selDcMode) {
+      selDcMode.addEventListener("change", (e) => {
+        state.discordNotifyMode = String(e.target.value || "all");
+        scheduleSaveState();
+        syncDiscordNotifyCfgToBackend();
+        renderModal();
+      });
+    }
+    const addDcChannel = () => {
+      const inp = document.getElementById("inp-dc-allow-ch");
+      if (!inp) return;
+      const val = String(inp.value || "").trim();
+      if (!val) return;
+      const list = Array.isArray(state.discordAllowedChannels) ? state.discordAllowedChannels.slice() : [];
+      if (!list.some((x) => x.toLowerCase() === val.toLowerCase())) {
+        list.push(val);
+        state.discordAllowedChannels = list;
+        scheduleSaveState();
+        syncDiscordNotifyCfgToBackend();
+      }
+      renderModal();
+    };
+    const btnDcAdd = document.getElementById("btn-dc-allow-add");
+    if (btnDcAdd) btnDcAdd.addEventListener("click", addDcChannel);
+    const inpDcCh = document.getElementById("inp-dc-allow-ch");
+    if (inpDcCh) {
+      inpDcCh.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          addDcChannel();
+        }
+      });
+    }
+    box.querySelectorAll("[data-dc-del-ch]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.dcDelCh);
+        if (!Number.isInteger(idx)) return;
+        const list = (state.discordAllowedChannels || []).slice();
+        list.splice(idx, 1);
+        state.discordAllowedChannels = list;
+        scheduleSaveState();
+        syncDiscordNotifyCfgToBackend();
+        renderModal();
+      });
+    });
+  }
+
+  function syncDiscordNotifyCfgToBackend() {
+    tauriInvoke("update_discord_notify_config", {
+      mode: state.discordNotifyMode || "all",
+      allowedChannels: Array.isArray(state.discordAllowedChannels) ? state.discordAllowedChannels : [],
+    }).catch(() => {});
   }
 
   function renderAll(animate = false) {
@@ -3551,7 +3699,13 @@
         return;
       }
       if (act === "discord-reload") {
-        tauriInvoke("discord_reload").catch(() => {});
+        if (!state.discordMounted) {
+          state.discordHibernated = false;
+          state.discordError = "";
+          syncDiscordOverlay(true);
+        } else {
+          tauriInvoke("discord_reload").catch(() => {});
+        }
         return;
       }
       if (act === "reset-global-hotkeys") {
@@ -4342,6 +4496,9 @@
         if (typeof saved.notify_fav_live === "boolean") state.notifyFavLive = saved.notify_fav_live;
         if (typeof saved.notify_sound_enabled === "boolean") state.notifySoundEnabled = saved.notify_sound_enabled;
         if (typeof saved.notify_sound_volume === "number") state.notifySoundVolume = saved.notify_sound_volume;
+        if (typeof saved.discord_auto_connect === "boolean") state.discordAutoConnect = saved.discord_auto_connect;
+        if (typeof saved.discord_notify_mode === "string") state.discordNotifyMode = saved.discord_notify_mode;
+        if (Array.isArray(saved.discord_allowed_channels)) state.discordAllowedChannels = saved.discord_allowed_channels;
         if (Array.isArray(saved.twitch_favorites)) state.favorites.twitch = new Set(saved.twitch_favorites);
         if (Array.isArray(saved.kick_favorites)) state.favorites.kick = new Set(saved.kick_favorites);
         if (Array.isArray(saved.youtube_favorites)) state.ytFavorites = saved.youtube_favorites;
@@ -4565,28 +4722,28 @@
       });
     }
 
-    let updateNotified = false;
+    let updateNotifiedSource = "";
     function pollUpdateReady() {
       tauriInvoke("check_update_ready")
-        .then((ready) => {
-          const isReady = Boolean(ready);
-          if (isReady !== state.updateReady) {
+        .then((res) => {
+          const isReady = Boolean(res && typeof res === "object" ? res.ready : res);
+          const source = isReady
+            ? String((res && typeof res === "object" && res.source) || "local")
+            : "";
+          if (isReady !== state.updateReady || source !== state.updateSource) {
             state.updateReady = isReady;
+            state.updateSource = source;
             renderRail();
-            if (isReady && !updateNotified) {
-              updateNotified = true;
-              const wrap = document.getElementById("sp-toast-wrap");
-              if (wrap) {
-                const el = document.createElement("div");
-                el.className = "sp-toast";
-                el.innerHTML = `<div style="font-size:18px">🔄</div><div style="min-width:0;flex:1"><div class="sp-toast-title">Nueva versión de SwiftPlay v2 lista</div><div class="sp-toast-sub">Haz clic aquí o en ↺ para actualizar y reiniciar</div></div>`;
-                el.addEventListener("click", () => {
-                  el.remove();
-                  tauriInvoke("trigger_update_restart").catch(() => {});
-                });
-                wrap.appendChild(el);
-                setTimeout(() => { if (el.parentNode) el.remove(); }, 8000);
-              }
+            if (isReady && source !== updateNotifiedSource) {
+              updateNotifiedSource = source;
+              const isGit = source === "git";
+              tauriInvoke("send_native_notification", {
+                title: isGit ? "Actualización disponible en GitHub" : "Nueva versión de SwiftPlay v2 lista",
+                body: isGit
+                  ? "Un colaborador subió cambios nuevos. Haz clic en ↺ en la barra izquierda para actualizar y reiniciar."
+                  : "Haz clic en ↺ en la barra izquierda para reiniciar y actualizar.",
+              }).catch(() => {});
+              playSoftChime();
             }
           }
         })
@@ -4595,6 +4752,7 @@
 
     ensureGlobalEventListeners();
     applyGlobalHotkeysToBackend();
+    syncDiscordNotifyCfgToBackend();
     initMiniPipDrag();
     renderAll(false);
 
@@ -4632,6 +4790,7 @@
     setInterval(pollAppMetrics, 4000);
     setInterval(pollFavoritesLive, 90000);
     setTimeout(pollUpdateReady, 2000);
+    setTimeout(autoConnectDiscordBackground, 1800);
     setInterval(pollUpdateReady, 8000);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) pollAppMetrics(true);

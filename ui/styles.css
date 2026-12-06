@@ -1512,6 +1512,35 @@ body.fullscreen.live-chat-open .video-controls-bar {
 }
 .sp-toast-title { font-size: 12.5px; font-weight: 700; color: var(--text); }
 .sp-toast-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-toast-discord {
+  background: #1E1F22;
+  border: 1px solid rgba(88, 101, 242, 0.72);
+  padding: 10px 12px;
+  gap: 11px;
+}
+.sp-toast-discord:hover {
+  background: #26282C;
+  border-color: #5865F2;
+}
+.sp-toast-avatar {
+  width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
+  overflow: hidden; background: #5865F2;
+  display: flex; align-items: center; justify-content: center;
+}
+.sp-toast-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.sp-toast-discord-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+.sp-toast-discord-badge {
+  font-size: 9.5px; font-weight: 800; letter-spacing: 0.4px;
+  color: #C9CDFB; background: rgba(88, 101, 242, 0.22);
+  border-radius: 5px; padding: 1px 5px; flex-shrink: 0;
+}
+.sp-toast-sub-multi {
+  font-size: 11.5px; color: #B5BAC1; margin-top: 2px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; line-height: 1.35; word-break: break-word;
+}
 @keyframes toastSlideIn {
   from { opacity: 0; transform: translateY(10px) scale(0.97); }
   to { opacity: 1; transform: translateY(0) scale(1); }
