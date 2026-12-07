@@ -44,4 +44,10 @@ foreach ($Entry in @(
     $Sc.Save()
 }
 
-Write-Host "Accesos directos listos: $DeskLnk"
+$RunKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+if (-not (Test-Path $RunKey)) {
+    New-Item -Path $RunKey -Force | Out-Null
+}
+Set-ItemProperty -Path $RunKey -Name "SwiftPlayV2" -Value "`"$ExePath`"" -Type String
+
+Write-Host "Accesos directos e inicio automatico listos: $DeskLnk"

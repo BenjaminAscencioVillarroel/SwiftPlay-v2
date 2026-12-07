@@ -1006,6 +1006,92 @@
         </div>`;
     },
 
+    renderWeb(state) {
+      if (state.webLoading) {
+        return `
+          <div class="dc-root" id="web-host-slot">
+            <div class="dc-setup-wrap">
+              <div class="dc-setup-card" style="text-align:center;align-items:center;gap:12px">
+                <div class="spinner-ring"></div>
+                <div style="font-size:15px;font-weight:700">Abriendo web...</div>
+                <div style="font-size:12.5px;color:var(--muted);max-width:380px">
+                  Una sola vista web activa, con tus sesiones guardadas y ahorro de recursos en segundo plano.
+                </div>
+              </div>
+            </div>
+          </div>`;
+      }
+      if (state.webMounted && !state.webViewHome) {
+        return `<div class="dc-root" id="web-host-slot"></div>`;
+      }
+
+      const hostOf = (rawUrl) => {
+        try {
+          return new URL(rawUrl).hostname.replace(/^www\./i, "");
+        } catch {
+          return rawUrl || "";
+        }
+      };
+
+      const bookmarks = Array.isArray(state.webBookmarks) ? state.webBookmarks : [];
+
+      const bmHtml = bookmarks.length
+        ? `<div class="web-favs-row">
+            ${bookmarks
+              .map((b, idx) => {
+                const host = hostOf(b.url);
+                const letter = (b.title || host || "W").trim().charAt(0).toUpperCase();
+                return `
+                  <div class="web-card web-card-fav" data-action="web-open-url" data-url="${esc(b.url)}" title="${esc(b.url)}">
+                    <div class="web-card-badge">${esc(letter)}</div>
+                    <div class="web-card-info">
+                      <div class="web-card-title">${esc(b.title || host)}</div>
+                      <div class="web-card-host">${esc(host)}</div>
+                    </div>
+                    <button class="web-card-del" type="button" data-action="web-remove-bookmark" data-index="${idx}" title="Quitar de favoritos">✕</button>
+                  </div>`;
+              })
+              .join("")}
+          </div>`
+        : `<div class="web-empty">Aún no tienes favoritos guardados. Cuando abras una web, presiona <strong>★</strong> en la barra superior para fijarla aquí.</div>`;
+
+      return `
+        <div class="dc-root" id="web-host-slot">
+          <div class="web-home-wrap">
+            <div class="web-home-hero">
+              <div class="web-home-head">
+                ${SP.platformIconSvg("web", "#38BDF8", 30)}
+                <div>
+                  <div class="web-home-title">Web SwiftPlay</div>
+                  <div class="web-home-sub">Una sola web a la vez · sesiones persistentes · sin pestañas</div>
+                </div>
+                ${state.webMounted
+                  ? `<button class="subtab-pill active" type="button" data-action="web-resume" style="margin-left:auto">▶ Volver a la web</button>`
+                  : `<span class="dc-status-pill" style="margin-left:auto">Apagado · 0 MB</span>`}
+              </div>
+
+              <form class="web-home-search" id="web-home-form">
+                <input
+                  id="web-home-input"
+                  class="web-home-input"
+                  type="text"
+                  value="${esc(state.webInput || "")}"
+                  placeholder="Buscar en Google o escribir URL (ej. x.com, docs.google.com)..."
+                  autocomplete="off"
+                />
+                <button class="subtab-pill active" type="submit" style="padding:8px 16px">Ir</button>
+              </form>
+              ${state.webError ? `<div style="font-size:12px;color:#FF6B81">${esc(state.webError)}</div>` : ""}
+            </div>
+
+            <div class="web-section">
+              <div class="web-section-title">★ Favoritos</div>
+              ${bmHtml}
+            </div>
+          </div>
+        </div>`;
+    },
+
     renderWatchParty(state) {
       const wp = state.watchparty;
       return `

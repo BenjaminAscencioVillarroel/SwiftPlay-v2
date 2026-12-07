@@ -1759,6 +1759,62 @@ pub(crate) fn has_playable_formats(info: &Value, audio_only: bool) -> bool {
     })
 }
 
+pub(crate) fn original_audio_score(f: &Value) -> u64 {
+    let fid = f
+        .get("format_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let lang_pref = f
+        .get("language_preference")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let note = f
+        .get("format_note")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_track_default = f
+        .pointer("/audio_track/is_default")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let url_low = f
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let mut score: u64 = 5_000_000;
+    if url_low.contains("acont%3doriginal") || url_low.contains("acont=original") {
+        score += 4_000_000;
+    }
+    if url_low.contains("acont%3ddubbed")
+        || url_low.contains("acont=dubbed")
+        || url_low.contains("acont%3ddescriptive")
+        || url_low.contains("acont=descriptive")
+    {
+        score = score.saturating_sub(4_000_000);
+    }
+    if lang_pref > 0 {
+        score += 1_000_000;
+    } else if lang_pref < 0 {
+        score = score.saturating_sub(500_000);
+    }
+    if note.contains("original") {
+        score += 1_500_000;
+    }
+    if is_track_default || (note.contains("default") && !note.contains("dub")) {
+        score += 400_000;
+    }
+    if note.contains("dub") || note.contains("doblad") {
+        score = score.saturating_sub(1_000_000);
+    }
+    if fid.contains("-drc") {
+        score = score.saturating_sub(10_000);
+    }
+    score
+}
+
 fn extract_headers_vec(obj: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Some(map) = obj.as_object() {
@@ -1981,20 +2037,31 @@ async fn try_resolve_visionos_hls(
                 if !uri.is_empty() {
                     let group_low = group.to_ascii_lowercase();
                     let name_low = name.to_ascii_lowercase();
-                    let mut rank: u64 = 500_000;
+                    let uri_low = uri.to_ascii_lowercase();
+                    let mut rank: u64 = 5_000_000;
                     if group == "234" {
                         rank += 100_000;
                     } else if group == "233" {
                         rank += 50_000;
                     }
+                    if uri_low.contains("acont%3doriginal") || uri_low.contains("acont=original") {
+                        rank += 4_000_000;
+                    }
                     if name_low.contains("original") {
-                        rank += 400_000;
+                        rank += 2_000_000;
                     }
                     if def == "YES" {
                         rank += 300_000;
                     }
-                    if name_low.contains("dubbed") {
-                        rank = rank.saturating_sub(300_000);
+                    if uri_low.contains("acont%3ddubbed")
+                        || uri_low.contains("acont=dubbed")
+                        || uri_low.contains("acont%3ddescriptive")
+                        || uri_low.contains("acont=descriptive")
+                    {
+                        rank = rank.saturating_sub(4_000_000);
+                    }
+                    if name_low.contains("dub") || name_low.contains("doblad") {
+                        rank = rank.saturating_sub(1_000_000);
                     }
                     if group_low.contains("drc") || name_low.contains("drc") {
                         rank = rank.saturating_sub(10_000);
@@ -2466,24 +2533,8 @@ async fn yt_resolve_stream_uncached(
             } else {
                 10_000
             };
-            let drc_penalty: u64 = if fid.contains("drc") { 0 } else { 5_000 };
-            let lang_pref = f.get("language_preference").and_then(|v| v.as_i64()).unwrap_or(0);
-            let note = f
-                .get("format_note")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let mut lang_score: u64 = 500_000;
-            if lang_pref > 0 {
-                lang_score += 500_000;
-            }
-            if note.contains("original") || note.contains("default") {
-                lang_score += 400_000;
-            }
-            if note.contains("dubbed") {
-                lang_score = lang_score.saturating_sub(300_000);
-            }
-            let rank = lang_score + qual_score + drc_penalty + tbr;
+            let lang_score = original_audio_score(f);
+            let rank = lang_score + qual_score + tbr;
             if best_hls_audio.as_ref().map(|(c, _)| rank > *c).unwrap_or(true) {
                 best_hls_audio = Some((rank, f_url.to_string()));
             }
@@ -2502,7 +2553,12 @@ async fn yt_resolve_stream_uncached(
         let fps = f.get("fps").and_then(|v| v.as_f64()).unwrap_or(30.0).round() as u32;
         let is_60 = fps >= 50;
         let has_aud = acodec != "none";
-        let score = codec_score + tbr;
+        let aud_score: u64 = if has_aud {
+            original_audio_score(f)
+        } else {
+            7_000_000
+        };
+        let score = aud_score + codec_score + tbr;
         let key = (h, is_60);
         if best_hls_by_key.get(&key).map(|(c, _, _, _, _, _)| score > *c).unwrap_or(true) {
             best_hls_by_key.insert(key, (score, f_url.to_string(), has_aud, fps, tbr, vcodec.to_string()));
@@ -2591,7 +2647,8 @@ async fn yt_resolve_stream_uncached(
             .or_else(|| f.get("tbr"))
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0) as u64;
-        let rank = score_codec + abr;
+        let lang_score = original_audio_score(f);
+        let rank = lang_score + score_codec + abr;
         let replace = best_audio
             .as_ref()
             .map(|(cur, _, _)| rank > *cur)

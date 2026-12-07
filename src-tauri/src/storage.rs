@@ -21,6 +21,22 @@ pub struct YtFavoriteChannel {
     pub last_video_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WebBookmark {
+    pub title: String,
+    pub url: String,
+    pub added_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WebHistoryEntry {
+    pub title: String,
+    pub url: String,
+    pub visited_at: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LastMediaState {
@@ -134,6 +150,8 @@ pub struct PersistedState {
     pub discord_notify_mode: String,
     pub discord_allowed_channels: Vec<String>,
     pub disabled_services: Vec<String>,
+    pub web_bookmarks: Vec<WebBookmark>,
+    pub web_history: Vec<WebHistoryEntry>,
 }
 
 impl Default for PersistedState {
@@ -167,6 +185,8 @@ impl Default for PersistedState {
             discord_notify_mode: "all".to_string(),
             discord_allowed_channels: Vec::new(),
             disabled_services: Vec::new(),
+            web_bookmarks: Vec::new(),
+            web_history: Vec::new(),
         }
     }
 }
@@ -213,6 +233,22 @@ fn sanitize_state(mut st: PersistedState) -> PersistedState {
     }
     if st.yt_history.len() > 36 {
         st.yt_history.truncate(36);
+    }
+    let mut wb_seen = std::collections::HashSet::new();
+    st.web_bookmarks.retain(|b| {
+        let u = b.url.trim();
+        !u.is_empty() && wb_seen.insert(u.to_string())
+    });
+    if st.web_bookmarks.len() > 40 {
+        st.web_bookmarks.truncate(40);
+    }
+    let mut wh_seen = std::collections::HashSet::new();
+    st.web_history.retain(|h| {
+        let u = h.url.trim();
+        !u.is_empty() && wh_seen.insert(u.to_string())
+    });
+    if st.web_history.len() > 15 {
+        st.web_history.truncate(15);
     }
     if st.yt_progress.len() > 200 {
         let mut entries: Vec<(String, YtResumePos)> = st.yt_progress.into_iter().collect();

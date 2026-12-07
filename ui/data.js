@@ -62,6 +62,7 @@ window.SP.PLATFORMS = [
   { id: "kick", label: "Kick", color: "#53FC18", inRotation: true },
   { id: "discord", label: "Discord", color: "#5865F2", inRotation: true },
   { id: "gemini", label: "Gemini", color: "#4E8CFF", inRotation: true },
+  { id: "web", label: "Web", color: "#38BDF8", inRotation: true },
   { id: "watchparty", label: "WatchParty", color: null, inRotation: true },
 ];
 
@@ -302,6 +303,9 @@ window.SP.platformIconSvg = function (id, color, size = 20) {
   }
   if (id === "gemini") {
     return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none"><path fill="${color}" d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z"/></svg>`;
+  }
+  if (id === "web") {
+    return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>`;
   }
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2"><path d="M4 5h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-5 4v-4H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>`;
 };

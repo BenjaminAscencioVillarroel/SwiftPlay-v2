@@ -66,6 +66,15 @@
     geminiLoading: false,
     geminiError: "",
     geminiClosed: false,
+    webMounted: false,
+    webLoading: false,
+    webError: "",
+    webUrl: "",
+    webTitle: "",
+    webInput: "",
+    webViewHome: true,
+    webBookmarks: [],
+    webHistory: [],
     paused: false,
     volume: 75,
     muted: false,
@@ -402,6 +411,8 @@
           discord_notify_mode: state.discordNotifyMode || "all",
           discord_allowed_channels: Array.isArray(state.discordAllowedChannels) ? state.discordAllowedChannels : [],
           disabled_services: Array.from(state.disabledServices || []),
+          web_bookmarks: Array.isArray(state.webBookmarks) ? state.webBookmarks.slice(0, 40) : [],
+          web_history: Array.isArray(state.webHistory) ? state.webHistory.slice(0, 15) : [],
           twitch_favorites: Array.from(state.favorites.twitch),
           kick_favorites: Array.from(state.favorites.kick),
           youtube_favorites: Array.isArray(state.ytFavorites) ? state.ytFavorites : [],
@@ -1981,6 +1992,11 @@
         state.geminiLoading = false;
         state.geminiMounted = false;
         state.geminiClosed = true;
+      } else if (id === "web") {
+        tauriInvoke("web_hibernate").catch(() => {});
+        state.webLoading = false;
+        state.webMounted = false;
+        state.webViewHome = true;
       } else if (id === "ytmusic") {
         const aud = document.getElementById("ytm-audio");
         if (aud) {
@@ -2051,6 +2067,9 @@
     if (prevPlat === "gemini" && p !== "gemini") {
       syncGeminiOverlay(false);
     }
+    if (prevPlat === "web" && p !== "web") {
+      syncWebOverlay(false);
+    }
     renderAll(animate);
     if (p === "twitch" || p === "kick") {
       ensureLiveFeed(false);
@@ -2064,6 +2083,8 @@
     } else if (p === "gemini") {
       state.geminiClosed = false;
       requestAnimationFrame(() => syncGeminiOverlay(true));
+    } else if (p === "web") {
+      requestAnimationFrame(() => syncWebOverlay(false));
     }
   }
 
@@ -2618,9 +2639,10 @@
 
     const pObj = SP.PLATFORMS.find((x) => x.id === state.platform) || SP.PLATFORMS[0];
     const tabs = subtabsFor(state.platform);
-    const showSearch = state.platform !== "watchparty" && state.platform !== "discord" && state.platform !== "gemini";
+    const showSearch = state.platform !== "watchparty" && state.platform !== "discord" && state.platform !== "gemini" && state.platform !== "web";
     const isDiscord = state.platform === "discord";
     const isGemini = state.platform === "gemini";
+    const isWeb = state.platform === "web";
 
     let leftControls = "";
     if (tabs.length) {
@@ -2656,6 +2678,34 @@
             ? `<button class="subtab-pill" data-action="gemini-reload" title="Recargar Gemini Web">↻ Recargar</button>
                <button class="subtab-pill" data-action="gemini-hibernate" title="Cerrar Gemini Web para liberar toda su RAM (0 MB) sin perder tu sesión">✕ Cerrar (0 MB)</button>`
             : `<button class="subtab-pill active" data-action="gemini-open">▶ Abrir Gemini</button>`}
+        </div>`;
+    } else if (isWeb) {
+      const isBookmarked = Boolean(
+        state.webUrl && (state.webBookmarks || []).some((b) => b.url === state.webUrl)
+      );
+      leftControls = `
+        <div class="web-top-bar">
+          <button class="web-nav-btn" type="button" data-action="web-back" title="Atrás" ${state.webMounted ? "" : "disabled"}>←</button>
+          <button class="web-nav-btn" type="button" data-action="web-forward" title="Adelante" ${state.webMounted ? "" : "disabled"}>→</button>
+          <button class="web-nav-btn" type="button" data-action="web-reload" title="Recargar" ${state.webMounted ? "" : "disabled"}>↻</button>
+          <button class="web-nav-btn ${state.webViewHome ? "active" : ""}" type="button" data-action="web-home" title="Inicio (Favoritos y recientes)">⌂</button>
+          <form class="web-omni-form" id="web-top-form">
+            <input
+              id="web-top-input"
+              class="web-omni-input"
+              type="text"
+              value="${esc(state.webInput || "")}"
+              placeholder="Buscar en Google o escribir URL..."
+              autocomplete="off"
+            />
+          </form>
+          ${state.webMounted && state.webUrl
+            ? `<button class="web-nav-btn ${isBookmarked ? "fav-on" : ""}" type="button" data-action="web-toggle-bookmark" title="${isBookmarked ? "Quitar de favoritos" : "Guardar en favoritos de SwiftPlay"}">${isBookmarked ? "★" : "☆"}</button>`
+            : ""}
+          <button class="web-nav-btn" type="button" data-open-modal="web-history" title="Historial web (últimas 15)">🕒</button>
+          ${state.webMounted
+            ? `<button class="subtab-pill web-close-pill" type="button" data-action="web-hibernate" title="Cerrar WebView para liberar toda su RAM (0 MB) manteniendo tus sesiones">✕ 0 MB</button>`
+            : ""}
         </div>`;
     } else if (state.platform === "watchparty") {
       leftControls = `<span class="dc-status-pill">${state.watchparty.connected ? "Conectado" : "Desconectado"}</span>`;
@@ -2872,6 +2922,8 @@
       area.innerHTML = SP.views.renderDiscord(state);
     } else if (state.platform === "gemini") {
       area.innerHTML = SP.views.renderGemini(state);
+    } else if (state.platform === "web") {
+      area.innerHTML = SP.views.renderWeb(state);
     } else if (state.platform === "watchparty") {
       area.innerHTML = SP.views.renderWatchParty(state);
     } else {
@@ -2963,6 +3015,118 @@
     }
     if (state.geminiMounted) {
       syncGeminiOverlay(false);
+    }
+    if (state.webMounted) {
+      syncWebOverlay(false);
+    }
+  }
+
+  function resolveWebTarget(raw) {
+    const q = String(raw || "").trim();
+    if (!q) return "";
+    if (/^https?:\/\//i.test(q)) return q;
+    if (!/\s/.test(q) && (/^localhost(:\d+)?(\/|$)/i.test(q) || /^(\d{1,3}\.){3}\d{1,3}/.test(q) || /\.[a-z]{2,}(\/|$)/i.test(q))) {
+      return `https://${q}`;
+    }
+    return `https://www.google.com/search?q=${encodeURIComponent(q)}`;
+  }
+
+  function normalizeWebHistoryKey(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      if (u.hostname.includes("google.") && u.pathname === "/search") return "";
+      if (u.hostname.startsWith("accounts.google.")) return "";
+      return `${u.origin}${u.pathname}`.replace(/\/+$/, "");
+    } catch {
+      return "";
+    }
+  }
+
+  function recordWebHistory(url, title) {
+    if (!url || !/^https?:\/\//i.test(url)) return;
+    const key = normalizeWebHistoryKey(url);
+    if (!key) return;
+    let fallbackHost = url;
+    try {
+      fallbackHost = new URL(url).hostname.replace(/^www\./i, "");
+    } catch (_) {}
+    const cleanTitle = (title || "").trim() || fallbackHost;
+    const list = Array.isArray(state.webHistory) ? state.webHistory.slice() : [];
+    const filtered = list.filter((item) => normalizeWebHistoryKey(item.url) !== key);
+    filtered.unshift({ title: cleanTitle, url, visited_at: Math.floor(Date.now() / 1000) });
+    state.webHistory = filtered.slice(0, 15);
+    scheduleSaveState();
+  }
+
+  function openWebUrl(raw) {
+    const target = resolveWebTarget(raw);
+    if (!target) return;
+    state.webError = "";
+    state.webUrl = target;
+    state.webInput = target;
+    state.webViewHome = false;
+    if (!state.webMounted) {
+      syncWebOverlay(true, target);
+    } else {
+      state.webLoading = true;
+      renderTopBar();
+      renderContent(false);
+      tauriInvoke("web_navigate", { url: target })
+        .then(() => {
+          requestAnimationFrame(() => {
+            if (state.platform === "web" && !state.webViewHome) {
+              syncWebOverlay(false);
+            }
+          });
+        })
+        .catch((err) => {
+          state.webLoading = false;
+          state.webError = String(err || "No se pudo navegar");
+          state.webViewHome = true;
+          renderAll(false);
+        });
+    }
+  }
+
+  function syncWebOverlay(openIfNeeded = false, initialUrl = "") {
+    const shouldShow =
+      state.platform === "web" &&
+      !state.playerOpen &&
+      !state.modal &&
+      !state.userMenuOpen &&
+      !state.fullscreen &&
+      !state.webViewHome &&
+      !state.webLoading;
+
+    if (shouldShow) {
+      ensureDiscordEventListeners();
+      const rect = getDiscordRect();
+      if (rect.width < 50 || rect.height < 50) return;
+      if (!state.webMounted && !state.webLoading && openIfNeeded) {
+        state.webLoading = true;
+        state.webError = "";
+        renderTopBar();
+        if (state.platform === "web") renderContent(false);
+        tauriInvoke("web_open", { url: initialUrl || state.webUrl || null, ...rect, visible: true })
+          .then(() => {
+            state.webLoading = false;
+            state.webMounted = true;
+            renderTopBar();
+            if (state.platform === "web") renderContent(false);
+            requestAnimationFrame(() => syncWebOverlay(false));
+          })
+          .catch((err) => {
+            state.webLoading = false;
+            state.webMounted = false;
+            state.webViewHome = true;
+            state.webError = String(err || "No se pudo abrir la web");
+            if (state.platform === "web") renderAll(false);
+          });
+      } else if (state.webMounted) {
+        tauriInvoke("web_set_bounds", { ...rect, visible: true }).catch(() => {});
+      }
+    } else if (state.webMounted) {
+      tauriInvoke("web_set_bounds", { x: 0, y: 0, width: 100, height: 100, visible: false }).catch(() => {});
     }
   }
 
@@ -3113,10 +3277,57 @@
       }
     });
 
+    evApi.listen("web-loading", (ev) => {
+      const loading = Boolean(ev && ev.payload && ev.payload.loading);
+      if (state.webLoading === loading) return;
+      state.webLoading = loading;
+      if (state.platform === "web" && !state.webViewHome) {
+        renderContent(false);
+        if (!loading) requestAnimationFrame(() => syncWebOverlay(false));
+      }
+    });
+
+    evApi.listen("web-nav", (ev) => {
+      const url = ev && ev.payload && ev.payload.url;
+      if (!url || !/^https?:\/\//i.test(url)) return;
+      state.webUrl = url;
+      state.webInput = url;
+      if (state.platform === "web") {
+        const inp = document.getElementById("web-top-input");
+        if (inp && document.activeElement !== inp) inp.value = url;
+      }
+    });
+
+    evApi.listen("web-meta", (ev) => {
+      const p = ev && ev.payload;
+      if (!p || !p.url || !/^https?:\/\//i.test(p.url)) return;
+      state.webUrl = p.url;
+      state.webTitle = p.title || "";
+      state.webInput = p.url;
+      if (state.webLoading) {
+        state.webLoading = false;
+        if (state.platform === "web" && !state.webViewHome) {
+          renderContent(false);
+          requestAnimationFrame(() => syncWebOverlay(false));
+        }
+      }
+      recordWebHistory(p.url, p.title || "");
+      if (state.platform === "web") {
+        const inp = document.getElementById("web-top-input");
+        if (inp && document.activeElement !== inp) inp.value = p.url;
+        const favBtn = document.querySelector('[data-action="web-toggle-bookmark"]');
+        if (favBtn) {
+          const on = (state.webBookmarks || []).some((b) => b.url === p.url);
+          favBtn.classList.toggle("fav-on", on);
+          favBtn.textContent = on ? "★" : "☆";
+        }
+      }
+    });
+
     evApi.listen("discord-key", (ev) => {
       const key = ev && ev.payload && ev.payload.key;
       if (!key) return;
-      if (state.modal || state.fullscreen || state.playerOpen || (state.platform !== "discord" && state.platform !== "gemini")) return;
+      if (state.modal || state.fullscreen || state.playerOpen || (state.platform !== "discord" && state.platform !== "gemini" && state.platform !== "web")) return;
       if (key === "tab" || key === "shift_tab") {
         const rot = getEnabledRotationPlatforms();
         if (rot.length <= 1) return;
@@ -3199,6 +3410,40 @@
     syncDiscordOverlay(false);
     if (!state.modal) {
       state.recordingHotkey = null;
+      return;
+    }
+
+    if (state.modal === "web-history") {
+      const hist = Array.isArray(state.webHistory) ? state.webHistory.slice(0, 15) : [];
+      const hostOf = (rawUrl) => {
+        try { return new URL(rawUrl).hostname.replace(/^www\./i, ""); } catch { return rawUrl || ""; }
+      };
+      box.innerHTML = `
+        <div class="modal-head">
+          <span>Historial web (${hist.length}/15)</span>
+          <div style="display:flex;gap:8px;align-items:center">
+            ${hist.length ? `<button class="subtab-pill" type="button" data-action="web-clear-history" style="color:#FF6B81">🗑 Borrar todo</button>` : ""}
+            <button class="subtab-pill" data-close-modal="1">Cerrar</button>
+          </div>
+        </div>
+        ${hist.length
+          ? `<div class="web-hist-modal-list">
+              ${hist.map((h, idx) => {
+                const host = hostOf(h.url);
+                const letter = (h.title || host || "W").trim().charAt(0).toUpperCase();
+                return `
+                  <div class="web-hist-row" data-action="web-open-from-history" data-url="${esc(h.url)}" title="${esc(h.url)}">
+                    <div class="web-card-badge web-card-badge-hist">${esc(letter)}</div>
+                    <div class="web-card-info">
+                      <div class="web-card-title">${esc(h.title || host)}</div>
+                      <div class="web-card-host">${esc(h.url)}</div>
+                    </div>
+                    <button class="web-hist-del" type="button" data-action="web-remove-history" data-index="${idx}" title="Eliminar del historial">✕</button>
+                  </div>`;
+              }).join("")}
+            </div>`
+          : `<div class="web-empty" style="text-align:center">Tu historial web está vacío.</div>`}
+      `;
       return;
     }
 
@@ -3904,6 +4149,100 @@
         }
         return;
       }
+      if (act === "web-open-url") {
+        const url = actionEl.dataset.url || "";
+        if (url) openWebUrl(url);
+        return;
+      }
+      if (act === "web-open-from-history") {
+        const url = actionEl.dataset.url || "";
+        state.modal = null;
+        renderModal();
+        if (url) openWebUrl(url);
+        return;
+      }
+      if (act === "web-remove-history") {
+        e.stopPropagation();
+        const idx = Number(actionEl.dataset.index);
+        if (Number.isInteger(idx) && idx >= 0 && Array.isArray(state.webHistory)) {
+          state.webHistory.splice(idx, 1);
+          scheduleSaveState();
+          renderModal();
+        }
+        return;
+      }
+      if (act === "web-clear-history") {
+        state.webHistory = [];
+        scheduleSaveState();
+        renderModal();
+        return;
+      }
+      if (act === "web-back") {
+        tauriInvoke("web_back").catch(() => {});
+        return;
+      }
+      if (act === "web-forward") {
+        tauriInvoke("web_forward").catch(() => {});
+        return;
+      }
+      if (act === "web-reload") {
+        tauriInvoke("web_reload").catch(() => {});
+        return;
+      }
+      if (act === "web-home") {
+        state.webViewHome = true;
+        syncWebOverlay(false);
+        renderAll(false);
+        return;
+      }
+      if (act === "web-resume") {
+        if (state.webMounted) {
+          state.webViewHome = false;
+          renderAll(false);
+          requestAnimationFrame(() => syncWebOverlay(false));
+        }
+        return;
+      }
+      if (act === "web-hibernate") {
+        tauriInvoke("web_hibernate").catch(() => {});
+        state.webLoading = false;
+        state.webMounted = false;
+        state.webViewHome = true;
+        state.webError = "";
+        renderAll(false);
+        return;
+      }
+      if (act === "web-toggle-bookmark") {
+        if (!state.webUrl) return;
+        const list = Array.isArray(state.webBookmarks) ? state.webBookmarks.slice() : [];
+        const idx = list.findIndex((b) => b.url === state.webUrl);
+        if (idx >= 0) {
+          list.splice(idx, 1);
+        } else {
+          let host = state.webUrl;
+          try { host = new URL(state.webUrl).hostname.replace(/^www\./i, ""); } catch (_) {}
+          list.unshift({
+            title: (state.webTitle || "").trim() || host,
+            url: state.webUrl,
+            added_at: Math.floor(Date.now() / 1000),
+          });
+        }
+        state.webBookmarks = list.slice(0, 40);
+        scheduleSaveState();
+        renderTopBar();
+        if (state.webViewHome) renderContent(false);
+        return;
+      }
+      if (act === "web-remove-bookmark") {
+        e.stopPropagation();
+        const idx = Number(actionEl.dataset.index);
+        if (Number.isInteger(idx) && idx >= 0 && Array.isArray(state.webBookmarks)) {
+          state.webBookmarks.splice(idx, 1);
+          scheduleSaveState();
+          renderContent(false);
+        }
+        return;
+      }
       if (act === "reset-global-hotkeys") {
         state.recordingHotkey = null;
         state.globalHotkeys = { ...DEFAULT_GLOBAL_HOTKEYS };
@@ -4412,6 +4751,13 @@
   });
 
   document.addEventListener("submit", (e) => {
+    if (e.target && (e.target.id === "web-top-form" || e.target.id === "web-home-form")) {
+      e.preventDefault();
+      const inp = e.target.querySelector("input");
+      const val = ((inp && inp.value) || "").trim();
+      if (val) openWebUrl(val);
+      return;
+    }
     if (e.target.dataset.wpAddForm) {
       e.preventDefault();
       const inp = document.getElementById("wp-add-code");
@@ -4756,6 +5102,12 @@
         if (!isServiceEnabled(state.platform)) {
           state.platform = firstEnabledPlatform();
           state.subtab = defaultSubtabFor(state.platform);
+        }
+        if (Array.isArray(saved.web_bookmarks)) {
+          state.webBookmarks = saved.web_bookmarks.filter((b) => b && b.url).slice(0, 40);
+        }
+        if (Array.isArray(saved.web_history)) {
+          state.webHistory = saved.web_history.filter((h) => h && h.url).slice(0, 15);
         }
       }
     } catch (_) {}

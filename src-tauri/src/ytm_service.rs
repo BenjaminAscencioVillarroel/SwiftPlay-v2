@@ -1284,8 +1284,13 @@ async fn resolve_visionos_hls_audio(video_id: &str) -> Result<CachedAudioEntry, 
             score += 150;
         }
         let lower = t.to_lowercase();
-        if !lower.contains("dubbed") && !lower.contains("descriptive") {
+        if lower.contains("original") {
+            score += 2500;
+        }
+        if !lower.contains("dub") && !lower.contains("doblad") && !lower.contains("descriptive") {
             score += 300;
+        } else {
+            score -= 1500;
         }
         if score > best_score {
             best_score = score;
@@ -1371,7 +1376,7 @@ async fn resolve_ytdlp_audio(video_id: &str) -> Result<CachedAudioEntry, String>
         };
         let abr = f.get("abr").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
         let ext = f.get("ext").and_then(|v| v.as_str()).unwrap_or("");
-        let mut score = abr;
+        let mut score = abr + (crate::yt_service::original_audio_score(f) as i64);
         if ext == "m4a" || acodec.contains("mp4a") {
             score += 500;
         } else if ext == "webm" || acodec.contains("opus") {

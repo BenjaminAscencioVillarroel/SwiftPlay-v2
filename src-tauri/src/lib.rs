@@ -1,5 +1,6 @@
 mod discord_webview;
 mod gemini_webview;
+mod web_webview;
 mod hls_proxy;
 mod hotkeys;
 mod kick_service;
@@ -821,6 +822,7 @@ fn quit_app(app: AppHandle) {
     hotkeys::shutdown_hotkeys();
     discord_webview::close_discord(&app);
     gemini_webview::close_gemini(&app);
+    web_webview::close_web(&app);
     if let Some(pf) = port_file_path() {
         let _ = fs::remove_file(pf);
     }
@@ -1167,7 +1169,12 @@ pub fn run() {
                     {
                         let app = window.app_handle();
                         if minimized {
-                            for label in ["main", discord_webview::DISCORD_LABEL, gemini_webview::GEMINI_LABEL] {
+                            for label in [
+                                "main",
+                                discord_webview::DISCORD_LABEL,
+                                gemini_webview::GEMINI_LABEL,
+                                web_webview::WEB_LABEL,
+                            ] {
                                 if let Some(wv) = app.get_webview(label) {
                                     set_webview_memory_low(&wv, true);
                                 }
@@ -1187,6 +1194,11 @@ pub fn run() {
                                     set_webview_memory_low(&wv, false);
                                 }
                             }
+                            if web_webview::is_web_visible() {
+                                if let Some(wv) = app.get_webview(web_webview::WEB_LABEL) {
+                                    set_webview_memory_low(&wv, false);
+                                }
+                            }
                         }
                     }
                 }
@@ -1195,6 +1207,7 @@ pub fn run() {
                     hotkeys::shutdown_hotkeys();
                     discord_webview::close_discord(window.app_handle());
                     gemini_webview::close_gemini(window.app_handle());
+                    web_webview::close_web(window.app_handle());
                     let _ = live_chat::close_live_chat();
                     let _ = hls_proxy::hls_proxy_stop();
                     yt_service::shutdown_ytdlp_worker();
@@ -1257,6 +1270,14 @@ pub fn run() {
             gemini_webview::gemini_hibernate,
             gemini_webview::gemini_reload,
             gemini_webview::gemini_is_mounted,
+            web_webview::web_open,
+            web_webview::web_navigate,
+            web_webview::web_set_bounds,
+            web_webview::web_back,
+            web_webview::web_forward,
+            web_webview::web_reload,
+            web_webview::web_hibernate,
+            web_webview::web_is_mounted,
             hotkeys::update_global_hotkeys
         ])
         .run(tauri::generate_context!())
