@@ -120,15 +120,21 @@ fn is_main_or_child_foreground(app: &AppHandle) -> bool {
 }
 
 fn sync_discord_unfocused_flag(app: &AppHandle) {
-    let unfocused = !MAIN_FOCUSED.load(Ordering::SeqCst) || !DISCORD_VISIBLE.load(Ordering::SeqCst);
+    let visible = DISCORD_VISIBLE.load(Ordering::SeqCst);
+    let unfocused = !MAIN_FOCUSED.load(Ordering::SeqCst) || !visible;
+    let hidden_cls = if !visible { "true" } else { "false" };
     if let Some(wv) = app.get_webview(DISCORD_LABEL) {
         let js = if unfocused {
-            "window.__SP_DC_UNFOCUSED = true; try { window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange')); } catch (_) {}"
+            format!("window.__SP_DC_UNFOCUSED = true; try {{ if (document.documentElement) document.documentElement.classList.toggle('sp-dc-hidden', {hidden_cls}); window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange')); }} catch (_) {{}}")
         } else {
-            "window.__SP_DC_UNFOCUSED = false; try { document.dispatchEvent(new Event('visibilitychange')); } catch (_) {}"
+            format!("window.__SP_DC_UNFOCUSED = false; try {{ if (document.documentElement) document.documentElement.classList.toggle('sp-dc-hidden', {hidden_cls}); document.dispatchEvent(new Event('visibilitychange')); }} catch (_) {{}}")
         };
-        let _ = wv.eval(js);
+        let _ = wv.eval(&js);
     }
+}
+
+pub fn is_discord_visible() -> bool {
+    DISCORD_VISIBLE.load(Ordering::SeqCst)
 }
 
 pub fn on_main_focus_changed(app: &AppHandle, focused: bool) {
@@ -167,6 +173,10 @@ const DISCORD_INIT_SCRIPT: &str = r#"
       ::-webkit-scrollbar { width: 7px; height: 7px; }
       ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 4px; }
       ::-webkit-scrollbar-track { background: transparent; }
+      html.sp-dc-hidden *, html.sp-dc-hidden *::before, html.sp-dc-hidden *::after {
+        animation-play-state: paused !important;
+        transition: none !important;
+      }
     `;
     const inject = () => {
       if (document.head && !style.parentNode) document.head.appendChild(style);
@@ -933,6 +943,7 @@ fn ensure_child_zorder(parent_hwnd: isize) {
         ) -> isize;
         fn GetWindowLongW(hwnd: isize, n_index: i32) -> i32;
         fn SetWindowLongW(hwnd: isize, n_index: i32, dw_new_long: i32) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
         fn GetClientRect(hwnd: isize, rect: *mut RectW) -> i32;
         fn SetWindowPos(
             hwnd: isize,
@@ -971,7 +982,7 @@ fn ensure_child_zorder(parent_hwnd: isize) {
                 );
             }
             let mut c_rect = RectW::default();
-            if GetClientRect(cur, &mut c_rect) != 0 {
+            if IsWindowVisible(cur) != 0 && GetClientRect(cur, &mut c_rect) != 0 {
                 let c_w = c_rect.right - c_rect.left;
                 let c_h = c_rect.bottom - c_rect.top;
                 if c_w < p_w || c_h < p_h {
@@ -997,7 +1008,7 @@ fn ensure_child_zorder(parent_hwnd: isize) {
 #[cfg(not(target_os = "windows"))]
 fn ensure_child_zorder(_parent_hwnd: isize) {}
 
-fn sync_zorder_for_app(app: &AppHandle) {
+pub fn sync_zorder_for_app(app: &AppHandle) {
     #[cfg(target_os = "windows")]
     if let Some(win) = app.get_window("main") {
         if let Ok(hwnd) = win.hwnd() {
@@ -1040,12 +1051,15 @@ pub async fn discord_open(
             let _ = existing.show();
             sync_zorder_for_app(&app);
             sync_discord_unfocused_flag(&app);
+            crate::set_webview_memory_low(&existing, false);
         } else {
             let _ = existing.hide();
             if DISCORD_VISIBLE.swap(false, Ordering::SeqCst) {
                 focus_main_webview(&app);
             }
             sync_discord_unfocused_flag(&app);
+            crate::set_webview_memory_low(&existing, true);
+            crate::sys_metrics::schedule_trim_memory_delayed(1500);
         }
         return Ok(true);
     }
@@ -1202,11 +1216,14 @@ pub async fn discord_open(
             sync_zorder_for_app(&app_clone);
             sync_discord_unfocused_flag(&app_clone);
             sync_discord_allowlist_flag(&app_clone);
+            crate::set_webview_memory_low(&child, false);
         } else {
             DISCORD_VISIBLE.store(false, Ordering::SeqCst);
             let _ = child.hide();
             sync_discord_unfocused_flag(&app_clone);
             sync_discord_allowlist_flag(&app_clone);
+            crate::set_webview_memory_low(&child, true);
+            crate::sys_metrics::schedule_trim_memory_delayed(1500);
         }
         Ok(true)
     })
@@ -1235,12 +1252,15 @@ pub async fn discord_set_bounds(
         let _ = wv.show();
         sync_zorder_for_app(&app);
         sync_discord_unfocused_flag(&app);
+        crate::set_webview_memory_low(&wv, false);
     } else {
         let _ = wv.hide();
         if DISCORD_VISIBLE.swap(false, Ordering::SeqCst) {
             focus_main_webview(&app);
         }
         sync_discord_unfocused_flag(&app);
+        crate::set_webview_memory_low(&wv, true);
+        crate::sys_metrics::schedule_trim_memory_delayed(1500);
     }
     Ok(true)
 }

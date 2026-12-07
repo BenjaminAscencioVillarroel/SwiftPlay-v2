@@ -1,4 +1,5 @@
 mod discord_webview;
+mod gemini_webview;
 mod hls_proxy;
 mod hotkeys;
 mod kick_service;
@@ -819,6 +820,7 @@ fn quit_app(app: AppHandle) {
     shutdown_toast_worker();
     hotkeys::shutdown_hotkeys();
     discord_webview::close_discord(&app);
+    gemini_webview::close_gemini(&app);
     if let Some(pf) = port_file_path() {
         let _ = fs::remove_file(pf);
     }
@@ -1042,6 +1044,27 @@ fn trigger_update_restart(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+pub fn set_webview_memory_low(wv: &tauri::Webview, low: bool) {
+    let _ = wv.with_webview(move |pw| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
+        };
+        use windows_core::Interface;
+        unsafe {
+            if let Ok(core) = pw.controller().CoreWebView2() {
+                if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                    let lvl = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL(if low { 1 } else { 0 });
+                    let _ = wv19.SetMemoryUsageTargetLevel(lvl);
+                }
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_webview_memory_low(_wv: &tauri::Webview, _low: bool) {}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "windows")]
@@ -1049,7 +1072,7 @@ pub fn run() {
         win32::set_app_user_model_id(APP_USER_MODEL_ID);
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--js-flags=--max-old-space-size=384 --disable-features=msSmartScreenProtection,Translate,OptimizationHints,msEdgeShoppingAssist --disable-background-networking",
+            "--js-flags=--max-old-space-size=256 --disable-features=msSmartScreenProtection,Translate,OptimizationHints,msEdgeShoppingAssist --disable-background-networking",
         );
     }
 
@@ -1126,14 +1149,52 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            static WAS_MINIMIZED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
             match event {
                 WindowEvent::Focused(focused) => {
                     discord_webview::on_main_focus_changed(window.app_handle(), *focused);
+                    if *focused && !window.is_minimized().unwrap_or(false) {
+                        if let Some(wv) = window.app_handle().get_webview("main") {
+                            set_webview_memory_low(&wv, false);
+                        }
+                    }
+                }
+                WindowEvent::Resized(_) => {
+                    let minimized = window.is_minimized().unwrap_or(false);
+                    if WAS_MINIMIZED.swap(minimized, std::sync::atomic::Ordering::SeqCst)
+                        != minimized
+                    {
+                        let app = window.app_handle();
+                        if minimized {
+                            for label in ["main", discord_webview::DISCORD_LABEL, gemini_webview::GEMINI_LABEL] {
+                                if let Some(wv) = app.get_webview(label) {
+                                    set_webview_memory_low(&wv, true);
+                                }
+                            }
+                            sys_metrics::schedule_trim_memory_delayed(1200);
+                        } else {
+                            if let Some(wv) = app.get_webview("main") {
+                                set_webview_memory_low(&wv, false);
+                            }
+                            if discord_webview::is_discord_visible() {
+                                if let Some(wv) = app.get_webview(discord_webview::DISCORD_LABEL) {
+                                    set_webview_memory_low(&wv, false);
+                                }
+                            }
+                            if gemini_webview::is_gemini_visible() {
+                                if let Some(wv) = app.get_webview(gemini_webview::GEMINI_LABEL) {
+                                    set_webview_memory_low(&wv, false);
+                                }
+                            }
+                        }
+                    }
                 }
                 WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
                     shutdown_toast_worker();
                     hotkeys::shutdown_hotkeys();
                     discord_webview::close_discord(window.app_handle());
+                    gemini_webview::close_gemini(window.app_handle());
                     let _ = live_chat::close_live_chat();
                     let _ = hls_proxy::hls_proxy_stop();
                     yt_service::shutdown_ytdlp_worker();
@@ -1191,6 +1252,11 @@ pub fn run() {
             discord_webview::discord_reload,
             discord_webview::discord_is_mounted,
             discord_webview::update_discord_notify_config,
+            gemini_webview::gemini_open,
+            gemini_webview::gemini_set_bounds,
+            gemini_webview::gemini_hibernate,
+            gemini_webview::gemini_reload,
+            gemini_webview::gemini_is_mounted,
             hotkeys::update_global_hotkeys
         ])
         .run(tauri::generate_context!())

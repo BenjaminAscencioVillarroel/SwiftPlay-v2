@@ -20,6 +20,7 @@ mod win_impl {
 
     const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
     const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
     const PDH_MORE_DATA: i32 = -2147481646i32; // 0x800007D2
 
@@ -106,6 +107,7 @@ mod win_impl {
             ppsmem_counters: *mut ProcessMemoryCountersEx,
             cb: u32,
         ) -> i32;
+        fn K32EmptyWorkingSet(h_process: isize) -> i32;
         fn LoadLibraryA(lp_lib_file_name: *const u8) -> isize;
         fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> *const c_void;
     }
@@ -428,6 +430,35 @@ mod win_impl {
             proc_count: pids.len(),
         }
     }
+
+    pub fn trim_process_tree_memory() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static LAST_TRIM_MS: AtomicU64 = AtomicU64::new(0);
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let prev = LAST_TRIM_MS.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(prev) < 10_000 {
+            return;
+        }
+        if LAST_TRIM_MS
+            .compare_exchange(prev, now_ms, Ordering::SeqCst, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        let pids = collect_app_pids();
+        for pid in pids {
+            unsafe {
+                let h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if h != 0 {
+                    let _ = K32EmptyWorkingSet(h);
+                    CloseHandle(h);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -442,8 +473,20 @@ mod win_impl {
             proc_count: 1,
         }
     }
+    pub fn trim_process_tree_memory() {}
 }
 
 pub fn collect_metrics() -> AppMetricsSnapshot {
     win_impl::collect_metrics()
+}
+
+pub fn trim_process_tree_memory() {
+    win_impl::trim_process_tree_memory();
+}
+
+pub fn schedule_trim_memory_delayed(delay_ms: u64) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        trim_process_tree_memory();
+    });
 }

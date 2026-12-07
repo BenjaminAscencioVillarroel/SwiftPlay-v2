@@ -137,6 +137,15 @@ button { background: none; border: none; cursor: pointer; }
   background: color-mix(in srgb, var(--alert-color, var(--accent)) 16%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--alert-color, var(--accent)) 36%, transparent);
 }
+.rail-btn.is-disabled {
+  opacity: 0.24;
+  filter: grayscale(1);
+  cursor: not-allowed;
+}
+.rail-btn.is-disabled:hover {
+  background: transparent;
+  color: var(--muted);
+}
 
 /* Canvas Sheet */
 #canvas-sheet {
@@ -229,6 +238,44 @@ button { background: none; border: none; cursor: pointer; }
 }
 .search-wrap input::placeholder { color: var(--muted); }
 .top-tools { display: flex; align-items: center; gap: 7px; margin-left: auto; }
+.svc-toggle-bar {
+  display: flex; align-items: center; gap: 2px;
+  padding: 3px 4px; border-radius: 9px;
+  background: var(--surface1); border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.svc-tog {
+  width: 24px; height: 24px; border-radius: 6px;
+  display: flex; align-items: center; justify-content: center;
+  position: relative; cursor: pointer;
+  transition: opacity 130ms ease, background 130ms ease, transform 120ms ease;
+}
+.svc-tog.on {
+  background: color-mix(in srgb, var(--svc-color, var(--accent)) 16%, transparent);
+  opacity: 1;
+}
+.svc-tog.on:hover {
+  background: color-mix(in srgb, var(--svc-color, var(--accent)) 28%, transparent);
+}
+.svc-tog.off {
+  opacity: 0.28;
+  filter: grayscale(1);
+  background: transparent;
+}
+.svc-tog.off:hover {
+  opacity: 0.65;
+  background: var(--surface2);
+}
+.svc-tog.off::after {
+  content: "";
+  position: absolute;
+  width: 16px;
+  height: 1.5px;
+  background: var(--muted);
+  transform: rotate(-45deg);
+  border-radius: 2px;
+  pointer-events: none;
+}
 .tool-btn {
   height: 32px; padding: 0 10px; border-radius: 8px; font-size: 11.5px; font-weight: 600;
   background: var(--surface1); border: 1px solid var(--border); color: var(--muted);

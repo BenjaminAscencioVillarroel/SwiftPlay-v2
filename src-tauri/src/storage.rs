@@ -133,6 +133,7 @@ pub struct PersistedState {
     pub discord_auto_connect: bool,
     pub discord_notify_mode: String,
     pub discord_allowed_channels: Vec<String>,
+    pub disabled_services: Vec<String>,
 }
 
 impl Default for PersistedState {
@@ -165,6 +166,7 @@ impl Default for PersistedState {
             discord_auto_connect: true,
             discord_notify_mode: "all".to_string(),
             discord_allowed_channels: Vec::new(),
+            disabled_services: Vec::new(),
         }
     }
 }
@@ -232,6 +234,26 @@ fn sanitize_state(mut st: PersistedState) -> PersistedState {
         }
     }
     st.discord_allowed_channels = ch_out;
+    const VALID_SVCS: &[&str] = &[
+        "youtube",
+        "ytmusic",
+        "twitch",
+        "kick",
+        "discord",
+        "gemini",
+        "watchparty",
+    ];
+    let mut dis_out = Vec::with_capacity(st.disabled_services.len());
+    for raw in st.disabled_services {
+        let s = raw.trim().to_ascii_lowercase();
+        if VALID_SVCS.contains(&s.as_str()) && !dis_out.iter().any(|x| x == &s) {
+            dis_out.push(s);
+        }
+    }
+    if dis_out.len() >= VALID_SVCS.len() {
+        dis_out.retain(|s| s != "youtube");
+    }
+    st.disabled_services = dis_out;
     st
 }
 
@@ -276,4 +298,39 @@ pub fn save_app_state(state: PersistedState) -> Result<(), String> {
         fs::rename(&tmp, &path).map_err(|_| format!("Error al reemplazar state.json: {e}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sanitize_disabled_services() {
+        let mut st = PersistedState::default();
+        st.disabled_services = vec![
+            " Twitch ".to_string(),
+            "kick".to_string(),
+            "KICK".to_string(),
+            "invalid_plat".to_string(),
+        ];
+        let clean = sanitize_state(st);
+        assert_eq!(clean.disabled_services, vec!["twitch", "kick"]);
+
+        let mut all_off = PersistedState::default();
+        all_off.disabled_services = vec![
+            "youtube",
+            "ytmusic",
+            "twitch",
+            "kick",
+            "discord",
+            "gemini",
+            "watchparty",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let kept = sanitize_state(all_off);
+        assert!(!kept.disabled_services.contains(&"youtube".to_string()));
+        assert_eq!(kept.disabled_services.len(), 6);
+    }
 }

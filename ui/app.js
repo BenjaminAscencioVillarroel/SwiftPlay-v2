@@ -62,6 +62,10 @@
     discordUnreadCount: 0,
     discordHasUnread: false,
     discordTitle: "",
+    geminiMounted: false,
+    geminiLoading: false,
+    geminiError: "",
+    geminiClosed: false,
     paused: false,
     volume: 75,
     muted: false,
@@ -72,6 +76,7 @@
     discordAutoConnect: true,
     discordNotifyMode: "all",
     discordAllowedChannels: [],
+    disabledServices: new Set(),
     playerError: "",
     liveStream: null,
     liveChatOpen: false,
@@ -396,6 +401,7 @@
           discord_auto_connect: Boolean(state.discordAutoConnect),
           discord_notify_mode: state.discordNotifyMode || "all",
           discord_allowed_channels: Array.isArray(state.discordAllowedChannels) ? state.discordAllowedChannels : [],
+          disabled_services: Array.from(state.disabledServices || []),
           twitch_favorites: Array.from(state.favorites.twitch),
           kick_favorites: Array.from(state.favorites.kick),
           youtube_favorites: Array.isArray(state.ytFavorites) ? state.ytFavorites : [],
@@ -1943,7 +1949,82 @@
     if (state.platform === "youtube" && state.subtab === "Favoritos" && !state.playerOpen) renderContent(true);
   }
 
+  function isServiceEnabled(id) {
+    return !state.disabledServices || !state.disabledServices.has(id);
+  }
+
+  function getEnabledRotationPlatforms() {
+    return SP.PLATFORMS.filter((p) => p.inRotation && isServiceEnabled(p.id)).map((p) => p.id);
+  }
+
+  function firstEnabledPlatform() {
+    const found = SP.PLATFORMS.find((p) => isServiceEnabled(p.id));
+    return found ? found.id : "youtube";
+  }
+
+  function toggleServiceEnabled(id) {
+    if (!id || !SP.PLATFORMS.some((p) => p.id === id)) return;
+    if (isServiceEnabled(id)) {
+      const enabledCount = SP.PLATFORMS.filter((p) => isServiceEnabled(p.id)).length;
+      if (enabledCount <= 1) return;
+      state.disabledServices.add(id);
+      state.alerts.delete(id);
+      if (id === "discord") {
+        tauriInvoke("discord_hibernate").catch(() => {});
+        state.discordLoading = false;
+        state.discordMounted = false;
+        state.discordHibernated = true;
+        state.discordUnreadCount = 0;
+        state.discordHasUnread = false;
+      } else if (id === "gemini") {
+        tauriInvoke("gemini_hibernate").catch(() => {});
+        state.geminiLoading = false;
+        state.geminiMounted = false;
+        state.geminiClosed = true;
+      } else if (id === "ytmusic") {
+        const aud = document.getElementById("ytm-audio");
+        if (aud) {
+          try {
+            aud.pause();
+            aud.src = "";
+          } catch (_) {}
+        }
+        if (state.playerOpen && state.playerKind === "music") {
+          state.playerOpen = false;
+        }
+        state.musicActive = false;
+        state.playingMusic = null;
+      } else if (id === "youtube" || id === "twitch" || id === "kick") {
+        const matchesVideo = id === "youtube" && state.playerKind === "video";
+        if (state.playerOpen && (matchesVideo || state.playerKind === id)) {
+          destroyLiveVideo(true);
+          state.playingVideo = null;
+          state.liveStream = null;
+          state.liveChatOpen = false;
+          document.body.classList.remove("live-chat-open");
+          tauriInvoke("close_live_chat").catch(() => {});
+          state.playerOpen = false;
+        }
+      }
+      scheduleSaveState();
+      if (state.platform === id) {
+        return switchPlatform(firstEnabledPlatform(), false);
+      }
+      renderAll(false);
+      return;
+    }
+
+    state.disabledServices.delete(id);
+    if (id === "discord" && state.discordAutoConnect) {
+      state.discordHibernated = false;
+      setTimeout(autoConnectDiscordBackground, 150);
+    }
+    scheduleSaveState();
+    renderAll(false);
+  }
+
   function switchPlatform(p, animate = true) {
+    if (!isServiceEnabled(p)) return;
     if (state.liveChatOpen) {
       state.liveChatOpen = false;
       document.body.classList.remove("live-chat-open");
@@ -1967,6 +2048,9 @@
     if (prevPlat === "discord" && p !== "discord") {
       syncDiscordOverlay(false);
     }
+    if (prevPlat === "gemini" && p !== "gemini") {
+      syncGeminiOverlay(false);
+    }
     renderAll(animate);
     if (p === "twitch" || p === "kick") {
       ensureLiveFeed(false);
@@ -1977,6 +2061,9 @@
       ensureYtmHome(false);
     } else if (p === "discord") {
       requestAnimationFrame(() => syncDiscordOverlay(!state.discordHibernated));
+    } else if (p === "gemini") {
+      state.geminiClosed = false;
+      requestAnimationFrame(() => syncGeminiOverlay(true));
     }
   }
 
@@ -2339,12 +2426,22 @@
     const social = SP.PLATFORMS.filter((p) => !p.inRotation);
 
     const btnHtml = (p) => {
-      const active = state.platform === p.id;
-      const iconColor = p.color || "var(--muted)";
+      const enabled = isServiceEnabled(p.id);
+      const active = enabled && state.platform === p.id;
+      const iconColor = enabled ? (p.color || "var(--muted)") : "var(--muted)";
       const platCss = p.id === "ytmusic" ? "#FF2E54" : p.color || "var(--accent)";
       const alertCss = platCss;
-      const hasAlert = state.alerts.has(p.id);
-      return `<button class="rail-btn ${active ? "active" : ""} ${hasAlert ? "has-alert" : ""}" style="--plat-color:${platCss};--alert-color:${alertCss}" data-rail="${p.id}" aria-label="${p.label}">
+      const hasAlert = enabled && state.alerts.has(p.id);
+      const cls = [
+        "rail-btn",
+        active ? "active" : "",
+        hasAlert ? "has-alert" : "",
+        enabled ? "" : "is-disabled",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const title = enabled ? p.label : `${p.label} apagado · actívalo en la barra superior`;
+      return `<button class="${cls}" style="--plat-color:${platCss};--alert-color:${alertCss}" data-rail="${p.id}" aria-label="${esc(title)}" aria-disabled="${enabled ? "false" : "true"}" title="${esc(title)}">
         ${SP.platformIconSvg(p.id, iconColor, 20)}
       </button>`;
     };
@@ -2521,8 +2618,9 @@
 
     const pObj = SP.PLATFORMS.find((x) => x.id === state.platform) || SP.PLATFORMS[0];
     const tabs = subtabsFor(state.platform);
-    const showSearch = state.platform !== "watchparty" && state.platform !== "discord";
+    const showSearch = state.platform !== "watchparty" && state.platform !== "discord" && state.platform !== "gemini";
     const isDiscord = state.platform === "discord";
+    const isGemini = state.platform === "gemini";
 
     let leftControls = "";
     if (tabs.length) {
@@ -2544,6 +2642,20 @@
             ? `<button class="subtab-pill" data-action="discord-reload" title="Recargar Discord Web">↻ Recargar</button>
                <button class="subtab-pill" data-action="discord-hibernate" title="Cerrar WebView de Discord para volver a 0 MB sin perder tu sesión">💤 Hibernar (0 MB)</button>`
             : `<button class="subtab-pill active" data-action="discord-open">▶ Abrir Discord</button>`}
+        </div>`;
+    } else if (isGemini) {
+      const gmStatus = state.geminiLoading
+        ? "Cargando..."
+        : state.geminiMounted
+          ? "Activo · En línea"
+          : "Apagado · 0 MB";
+      leftControls = `
+        <div class="dc-top-actions">
+          <span class="dc-status-pill">${gmStatus}</span>
+          ${state.geminiMounted
+            ? `<button class="subtab-pill" data-action="gemini-reload" title="Recargar Gemini Web">↻ Recargar</button>
+               <button class="subtab-pill" data-action="gemini-hibernate" title="Cerrar Gemini Web para liberar toda su RAM (0 MB) sin perder tu sesión">✕ Cerrar (0 MB)</button>`
+            : `<button class="subtab-pill active" data-action="gemini-open">▶ Abrir Gemini</button>`}
         </div>`;
     } else if (state.platform === "watchparty") {
       leftControls = `<span class="dc-status-pill">${state.watchparty.connected ? "Conectado" : "Desconectado"}</span>`;
@@ -2596,11 +2708,14 @@
           : `<div class="drag-spacer" data-tauri-drag-region></div>`
       }
       <div class="top-tools" data-tauri-drag-region>
-        ${
-          tabs.length
-            ? `<button class="tool-btn" data-action="replay-cascade" title="Repetir animación">↻</button>`
-            : ""
-        }
+        <div class="svc-toggle-bar" title="Activar o apagar servicios">
+          ${SP.PLATFORMS.map((p) => {
+            const on = isServiceEnabled(p.id);
+            const clr = p.color || "var(--accent)";
+            const ttl = `${p.label}: ${on ? "Activado (clic para apagar)" : "Apagado (clic para activar)"}`;
+            return `<button type="button" class="svc-tog ${on ? "on" : "off"}" style="--svc-color:${clr}" data-toggle-svc="${p.id}" title="${esc(ttl)}" aria-label="${esc(ttl)}">${SP.platformIconSvg(p.id, on ? clr : "var(--muted)", 14)}</button>`;
+          }).join("")}
+        </div>
         ${accountChipHtml}
         ${SP.views.winControlsHtml()}
       </div>
@@ -2755,6 +2870,8 @@
       area.innerHTML = SP.views.renderMusic(state, animate);
     } else if (state.platform === "discord") {
       area.innerHTML = SP.views.renderDiscord(state);
+    } else if (state.platform === "gemini") {
+      area.innerHTML = SP.views.renderGemini(state);
     } else if (state.platform === "watchparty") {
       area.innerHTML = SP.views.renderWatchParty(state);
     } else {
@@ -2844,10 +2961,52 @@
     } else if (state.discordMounted) {
       tauriInvoke("discord_set_bounds", { x: 0, y: 0, width: 100, height: 100, visible: false }).catch(() => {});
     }
+    if (state.geminiMounted) {
+      syncGeminiOverlay(false);
+    }
+  }
+
+  function syncGeminiOverlay(openIfNeeded = false) {
+    const shouldShow =
+      state.platform === "gemini" &&
+      !state.playerOpen &&
+      !state.modal &&
+      !state.userMenuOpen &&
+      !state.fullscreen &&
+      !state.geminiClosed;
+
+    if (shouldShow) {
+      ensureDiscordEventListeners();
+      const rect = getDiscordRect();
+      if (rect.width < 50 || rect.height < 50) return;
+      if (!state.geminiMounted && !state.geminiLoading && openIfNeeded) {
+        state.geminiLoading = true;
+        state.geminiError = "";
+        renderTopBar();
+        if (state.platform === "gemini") renderContent(false);
+        tauriInvoke("gemini_open", { ...rect, visible: true })
+          .then(() => {
+            state.geminiLoading = false;
+            state.geminiMounted = true;
+            renderTopBar();
+            requestAnimationFrame(() => syncGeminiOverlay(false));
+          })
+          .catch((err) => {
+            state.geminiLoading = false;
+            state.geminiMounted = false;
+            state.geminiError = String(err || "No se pudo abrir Gemini");
+            if (state.platform === "gemini") renderAll(false);
+          });
+      } else if (state.geminiMounted) {
+        tauriInvoke("gemini_set_bounds", { ...rect, visible: true }).catch(() => {});
+      }
+    } else if (state.geminiMounted) {
+      tauriInvoke("gemini_set_bounds", { x: 0, y: 0, width: 100, height: 100, visible: false }).catch(() => {});
+    }
   }
 
   function autoConnectDiscordBackground() {
-    if (!state.discordAutoConnect || state.discordMounted || state.discordLoading || state.discordHibernated) {
+    if (!isServiceEnabled("discord") || !state.discordAutoConnect || state.discordMounted || state.discordLoading || state.discordHibernated) {
       return;
     }
     ensureDiscordEventListeners();
@@ -2957,20 +3116,21 @@
     evApi.listen("discord-key", (ev) => {
       const key = ev && ev.payload && ev.payload.key;
       if (!key) return;
-      if (state.modal || state.fullscreen || state.playerOpen || state.platform !== "discord") return;
+      if (state.modal || state.fullscreen || state.playerOpen || (state.platform !== "discord" && state.platform !== "gemini")) return;
       if (key === "tab" || key === "shift_tab") {
-        const rot = SP.PLATFORMS.filter((p) => p.inRotation).map((p) => p.id);
+        const rot = getEnabledRotationPlatforms();
+        if (rot.length <= 1) return;
         const idx = Math.max(0, rot.indexOf(state.platform));
         const next = rot[(idx + (key === "shift_tab" ? -1 : 1) + rot.length) % rot.length];
         switchPlatform(next, true);
         try { window.focus(); } catch (_) {}
-      } else if (key === "t") {
+      } else if (key === "t" && state.platform === "discord") {
         toggleTheater();
         try { window.focus(); } catch (_) {}
       } else if (key === "r") {
         toggleMusicPlayer();
         try { window.focus(); } catch (_) {}
-      } else if (key === "escape" && state.discordTheater) {
+      } else if (key === "escape" && state.discordTheater && state.platform === "discord") {
         state.discordTheater = false;
         document.body.classList.remove("dc-theater");
         requestAnimationFrame(() => syncDiscordOverlay(false));
@@ -3403,8 +3563,14 @@
       return;
     }
 
+    const togSvc = e.target.closest("[data-toggle-svc]");
+    if (togSvc) return toggleServiceEnabled(togSvc.dataset.toggleSvc);
+
     const rail = e.target.closest("[data-rail]");
-    if (rail) return switchPlatform(rail.dataset.rail, true);
+    if (rail) {
+      if (!isServiceEnabled(rail.dataset.rail)) return;
+      return switchPlatform(rail.dataset.rail, true);
+    }
 
     const sub = e.target.closest("[data-subtab]");
     if (sub) {
@@ -3705,6 +3871,36 @@
           syncDiscordOverlay(true);
         } else {
           tauriInvoke("discord_reload").catch(() => {});
+        }
+        return;
+      }
+      if (act === "gemini-open") {
+        state.geminiClosed = false;
+        state.geminiError = "";
+        if (!state.geminiMounted) {
+          syncGeminiOverlay(true);
+        } else {
+          renderAll(false);
+          requestAnimationFrame(() => syncGeminiOverlay(false));
+        }
+        return;
+      }
+      if (act === "gemini-hibernate") {
+        tauriInvoke("gemini_hibernate").catch(() => {});
+        state.geminiLoading = false;
+        state.geminiMounted = false;
+        state.geminiClosed = true;
+        state.geminiError = "";
+        renderAll(false);
+        return;
+      }
+      if (act === "gemini-reload") {
+        if (!state.geminiMounted) {
+          state.geminiClosed = false;
+          state.geminiError = "";
+          syncGeminiOverlay(true);
+        } else {
+          tauriInvoke("gemini_reload").catch(() => {});
         }
         return;
       }
@@ -4295,7 +4491,8 @@
 
     if (e.key === "Tab") {
       e.preventDefault();
-      const rot = SP.PLATFORMS.filter((p) => p.inRotation).map((p) => p.id);
+      const rot = getEnabledRotationPlatforms();
+      if (rot.length <= 1) return;
       const idx = Math.max(0, rot.indexOf(state.platform));
       const next = rot[(idx + (e.shiftKey ? -1 : 1) + rot.length) % rot.length];
       return switchPlatform(next, true);
@@ -4392,9 +4589,9 @@
 
   async function pollFavoritesLive() {
     if (!state.notifyFavLive) return;
-    const twList = Array.from(state.favorites.twitch);
-    const kkList = Array.from(state.favorites.kick);
-    const ytChList = Array.isArray(state.ytFavorites) ? state.ytFavorites : [];
+    const twList = isServiceEnabled("twitch") ? Array.from(state.favorites.twitch) : [];
+    const kkList = isServiceEnabled("kick") ? Array.from(state.favorites.kick) : [];
+    const ytChList = isServiceEnabled("youtube") && Array.isArray(state.ytFavorites) ? state.ytFavorites : [];
     if (!twList.length && !kkList.length && !ytChList.length) return;
 
     const checks = [];
@@ -4545,6 +4742,20 @@
                 live: x.dur === "EN VIVO",
               };
             });
+        }
+        if (Array.isArray(saved.disabled_services)) {
+          const validSet = new Set(SP.PLATFORMS.map((p) => p.id));
+          const cleanDis = saved.disabled_services
+            .map((x) => String(x || "").trim().toLowerCase())
+            .filter((x) => validSet.has(x));
+          state.disabledServices = new Set(cleanDis);
+          if (state.disabledServices.size >= SP.PLATFORMS.length) {
+            state.disabledServices.delete("youtube");
+          }
+        }
+        if (!isServiceEnabled(state.platform)) {
+          state.platform = firstEnabledPlatform();
+          state.subtab = defaultSubtabFor(state.platform);
         }
       }
     } catch (_) {}
@@ -4763,21 +4974,34 @@
     renderTopBar();
 
     let doneTasks = 0;
-    const totalTasks = 4;
+    let totalTasks = 1;
     const bumpTask = (label) => {
       doneTasks += 1;
       const pct = 35 + Math.round((doneTasks / totalTasks) * 61);
       setSplash(pct, label);
     };
 
-    const preloadTasks = Promise.allSettled([
-      ensureYoutubeHome(true).finally(() => bumpTask("YouTube listo · cargando directos...")),
-      ensureLiveFeedFor("twitch", "Español", "", true).finally(() => bumpTask("Twitch listo...")),
-      ensureLiveFeedFor("kick", "Español", "", true).finally(() => bumpTask("Kick listo...")),
-      pollFavoritesLive().finally(() => bumpTask("Favoritos sincronizados")),
-    ]);
-    ensureYtmHome(false).catch(() => {});
-    await Promise.race([preloadTasks, new Promise((r) => setTimeout(r, 6500))]);
+    const preloadList = [];
+    if (isServiceEnabled("youtube")) {
+      preloadList.push(ensureYoutubeHome(true).finally(() => bumpTask("YouTube listo...")));
+    }
+    if (isServiceEnabled("twitch")) {
+      preloadList.push(ensureLiveFeedFor("twitch", "Español", "", true).finally(() => bumpTask("Twitch listo...")));
+    }
+    if (isServiceEnabled("kick")) {
+      preloadList.push(ensureLiveFeedFor("kick", "Español", "", true).finally(() => bumpTask("Kick listo...")));
+    }
+    if (isServiceEnabled("youtube") || isServiceEnabled("twitch") || isServiceEnabled("kick")) {
+      preloadList.push(pollFavoritesLive().finally(() => bumpTask("Favoritos sincronizados")));
+    }
+    totalTasks = Math.max(1, preloadList.length);
+    if (isServiceEnabled("ytmusic")) {
+      ensureYtmHome(false).catch(() => {});
+    }
+    if (preloadList.length > 0) {
+      const preloadTasks = Promise.allSettled(preloadList);
+      await Promise.race([preloadTasks, new Promise((r) => setTimeout(r, 6500))]);
+    }
 
     setSplash(100, "¡Listo!");
     renderAll(true);
