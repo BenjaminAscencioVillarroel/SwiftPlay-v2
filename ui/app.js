@@ -66,13 +66,10 @@
     geminiLoading: false,
     geminiError: "",
     geminiClosed: false,
-    webMounted: false,
-    webLoading: false,
-    webError: "",
-    webUrl: "",
-    webTitle: "",
-    webInput: "",
-    webViewHome: true,
+    webTabs: [
+      { slot: 0, url: "", title: "", input: "", mounted: false, loading: false, error: "", viewHome: true },
+    ],
+    activeWebTabSlot: 0,
     webBookmarks: [],
     webHistory: [],
     paused: false,
@@ -922,7 +919,9 @@
   async function resolveAndPlayMusic(track, opts = {}) {
     if (!track || !track.id) return;
     const seq = ++musicAudioReqSeq;
-    const enteringPlayer = !state.playerOpen || state.playerKind !== "music";
+    const viewingMusicPlayer = Boolean(state.playerOpen && state.playerKind === "music");
+    const shouldOpenPlayer = !(opts && opts.preserveView) || viewingMusicPlayer;
+    const enteringPlayer = shouldOpenPlayer && !viewingMusicPlayer;
     const fromQueue = Boolean(opts && opts.fromQueue);
     const existingIdx = state.musicQueue.findIndex((x) => x.id === track.id);
     const keepCurrentQueue = (fromQueue && existingIdx >= 0) || (existingIdx >= 0 && state.musicQueue.length > 1);
@@ -937,9 +936,11 @@
     state.musicCurTime = 0;
     state.musicDurSec = Number(track.durationSec || 0);
     state.musicProgress = 0;
-    state.activeDeck = "music";
-    state.playerKind = "music";
-    state.playerOpen = true;
+    if (shouldOpenPlayer) {
+      state.activeDeck = "music";
+      state.playerKind = "music";
+      state.playerOpen = true;
+    }
     state.resumeMedia = null;
     state.historyMusic = [track, ...state.historyMusic.filter((x) => x.id !== track.id)].slice(0, 36);
     if (!keepCurrentQueue) {
@@ -947,12 +948,19 @@
     }
     state.musicCoverAnimateOnce = true;
     trackLastMedia("music", track, 0);
-    renderAll(enteringPlayer);
-    if (keepCurrentQueue) {
-      requestAnimationFrame(() => {
-        const activeRow = document.querySelector(".music-queue-scroll .queue-row.playing");
-        if (activeRow) activeRow.scrollIntoView({ block: "nearest" });
-      });
+    if (shouldOpenPlayer) {
+      renderAll(enteringPlayer);
+      if (keepCurrentQueue) {
+        requestAnimationFrame(() => {
+          const activeRow = document.querySelector(".music-queue-scroll .queue-row.playing");
+          if (activeRow) activeRow.scrollIntoView({ block: "nearest" });
+        });
+      }
+    } else {
+      renderBottomBar();
+      if (state.platform === "ytmusic" && !state.playerOpen) {
+        renderContent(false);
+      }
     }
 
     if (isAtQueueEnd) {
@@ -1994,9 +2002,8 @@
         state.geminiClosed = true;
       } else if (id === "web") {
         tauriInvoke("web_hibernate").catch(() => {});
-        state.webLoading = false;
-        state.webMounted = false;
-        state.webViewHome = true;
+        state.webTabs = [createWebTab(0)];
+        state.activeWebTabSlot = 0;
       } else if (id === "ytmusic") {
         const aud = document.getElementById("ytm-audio");
         if (aud) {
@@ -2199,7 +2206,8 @@
 
   function openMedia(id, kind, opts = {}) {
     if (kind === "music") {
-      if (state.liveChatOpen) {
+      const shouldKeepView = Boolean(opts && opts.preserveView) && !(state.playerOpen && state.playerKind === "music");
+      if (!shouldKeepView && state.liveChatOpen) {
         state.liveChatOpen = false;
         document.body.classList.remove("live-chat-open");
       }
@@ -2680,31 +2688,35 @@
             : `<button class="subtab-pill active" data-action="gemini-open">▶ Abrir Gemini</button>`}
         </div>`;
     } else if (isWeb) {
+      const tab = activeWebTab();
+      const anyMounted = anyWebMounted();
       const isBookmarked = Boolean(
-        state.webUrl && (state.webBookmarks || []).some((b) => b.url === state.webUrl)
+        tab && tab.url && (state.webBookmarks || []).some((b) => b.url === tab.url)
       );
       leftControls = `
         <div class="web-top-bar">
-          <button class="web-nav-btn" type="button" data-action="web-back" title="Atrás" ${state.webMounted ? "" : "disabled"}>←</button>
-          <button class="web-nav-btn" type="button" data-action="web-forward" title="Adelante" ${state.webMounted ? "" : "disabled"}>→</button>
-          <button class="web-nav-btn" type="button" data-action="web-reload" title="Recargar" ${state.webMounted ? "" : "disabled"}>↻</button>
-          <button class="web-nav-btn ${state.webViewHome ? "active" : ""}" type="button" data-action="web-home" title="Inicio (Favoritos y recientes)">⌂</button>
-          <form class="web-omni-form" id="web-top-form">
-            <input
-              id="web-top-input"
-              class="web-omni-input"
-              type="text"
-              value="${esc(state.webInput || "")}"
-              placeholder="Buscar en Google o escribir URL..."
-              autocomplete="off"
-            />
-          </form>
-          ${state.webMounted && state.webUrl
+          <button class="web-nav-btn" type="button" data-action="web-back" title="Atrás" ${tab && tab.mounted ? "" : "disabled"}>←</button>
+          <button class="web-nav-btn" type="button" data-action="web-forward" title="Adelante" ${tab && tab.mounted ? "" : "disabled"}>→</button>
+          <button class="web-nav-btn ${tab && tab.loading ? "spinning" : ""}" type="button" data-action="web-reload" title="Recargar" ${tab && tab.mounted ? "" : "disabled"}>↻</button>
+          <button class="web-nav-btn ${!tab || tab.viewHome ? "active" : ""}" type="button" data-action="web-home" title="Inicio (Favoritos)">⌂</button>
+          ${tab && !tab.viewHome
+            ? `<form class="web-omni-form" id="web-top-form">
+                <input
+                  id="web-top-input"
+                  class="web-omni-input"
+                  type="text"
+                  value="${esc(tab.input || "")}"
+                  placeholder="Buscar en Google o escribir URL..."
+                  autocomplete="off"
+                />
+              </form>`
+            : ""}
+          ${tab && tab.mounted && tab.url
             ? `<button class="web-nav-btn ${isBookmarked ? "fav-on" : ""}" type="button" data-action="web-toggle-bookmark" title="${isBookmarked ? "Quitar de favoritos" : "Guardar en favoritos de SwiftPlay"}">${isBookmarked ? "★" : "☆"}</button>`
             : ""}
           <button class="web-nav-btn" type="button" data-open-modal="web-history" title="Historial web (últimas 15)">🕒</button>
-          ${state.webMounted
-            ? `<button class="subtab-pill web-close-pill" type="button" data-action="web-hibernate" title="Cerrar WebView para liberar toda su RAM (0 MB) manteniendo tus sesiones">✕ 0 MB</button>`
+          ${anyMounted
+            ? `<button class="subtab-pill web-close-pill" type="button" data-action="web-hibernate" title="Cerrar todas las pestañas Web para liberar su RAM (0 MB) manteniendo tus sesiones">✕ 0 MB</button>`
             : ""}
         </div>`;
     } else if (state.platform === "watchparty") {
@@ -2882,7 +2894,7 @@
       pipStage.appendChild(curVid);
     }
 
-    const fullBleed = state.playerOpen || state.platform === "discord";
+    const fullBleed = state.playerOpen || state.platform === "discord" || state.platform === "web";
     const isYtm = state.playerOpen ? state.playerKind === "music" : state.platform === "ytmusic";
     area.classList.toggle("no-pad", fullBleed);
     area.classList.toggle("is-ytmusic", isYtm);
@@ -3016,9 +3028,103 @@
     if (state.geminiMounted) {
       syncGeminiOverlay(false);
     }
-    if (state.webMounted) {
+    if (anyWebMounted()) {
       syncWebOverlay(false);
     }
+  }
+
+  function createWebTab(slot) {
+    return {
+      slot,
+      url: "",
+      title: "",
+      input: "",
+      mounted: false,
+      loading: false,
+      error: "",
+      viewHome: true,
+    };
+  }
+
+  function activeWebTab() {
+    return (
+      state.webTabs.find((t) => t.slot === state.activeWebTabSlot) ||
+      state.webTabs[0] ||
+      null
+    );
+  }
+
+  function getWebTab(slot) {
+    const n = Number(slot);
+    return state.webTabs.find((t) => t.slot === n) || null;
+  }
+
+  function anyWebMounted() {
+    return state.webTabs.some((t) => t.mounted);
+  }
+
+  function nextFreeWebSlot() {
+    return [0, 1, 2].find((s) => !state.webTabs.some((t) => t.slot === s));
+  }
+
+  function getWebRect() {
+    const slotEl = document.getElementById("web-host-slot");
+    if (slotEl) {
+      const r = slotEl.getBoundingClientRect();
+      if (r.width >= 50 && r.height >= 50) {
+        return {
+          x: Math.max(0, Math.round(r.left)),
+          y: Math.max(0, Math.round(r.top)),
+          width: Math.max(0, Math.round(r.width)),
+          height: Math.max(0, Math.round(r.height)),
+        };
+      }
+    }
+    const base = getDiscordRect();
+    return {
+      x: base.x,
+      y: base.y + 30,
+      width: base.width,
+      height: Math.max(0, base.height - 30),
+    };
+  }
+
+  function webTabDisplayLabel(tab) {
+    if (!tab) return "Nueva pestaña";
+    const t = (tab.title || "").trim();
+    if (t) return t;
+    if (tab.url) {
+      try {
+        return new URL(tab.url).hostname.replace(/^www\./i, "");
+      } catch (_) {
+        return tab.url;
+      }
+    }
+    return "Nueva pestaña";
+  }
+
+  function updateWebLoadingUi() {
+    if (state.platform !== "web") return;
+    const active = activeWebTab();
+    const reloadBtn = document.querySelector('[data-action="web-reload"]');
+    if (reloadBtn) reloadBtn.classList.toggle("spinning", Boolean(active && active.loading));
+    const loadBar = document.getElementById("web-load-bar");
+    if (loadBar) {
+      loadBar.classList.toggle("active", Boolean(active && active.loading && !active.viewHome));
+    }
+    document.querySelectorAll(".web-tab[data-slot]").forEach((el) => {
+      const t = getWebTab(el.dataset.slot);
+      const ind = el.querySelector(".web-tab-ind");
+      if (ind && t) {
+        ind.className = `web-tab-ind ${t.loading ? "is-loading" : t.mounted ? "is-live" : ""}`;
+      }
+    });
+  }
+
+  function updateWebTabTitleDom(tab) {
+    if (state.platform !== "web" || !tab) return;
+    const labelEl = document.querySelector(`.web-tab[data-slot="${tab.slot}"] .web-tab-title`);
+    if (labelEl) labelEl.textContent = webTabDisplayLabel(tab);
   }
 
   function resolveWebTarget(raw) {
@@ -3061,72 +3167,86 @@
   function openWebUrl(raw) {
     const target = resolveWebTarget(raw);
     if (!target) return;
-    state.webError = "";
-    state.webUrl = target;
-    state.webInput = target;
-    state.webViewHome = false;
-    if (!state.webMounted) {
+    let tab = activeWebTab();
+    if (!tab) {
+      tab = createWebTab(0);
+      state.webTabs = [tab];
+      state.activeWebTabSlot = 0;
+    }
+    tab.error = "";
+    tab.url = target;
+    tab.input = target;
+    tab.viewHome = false;
+    if (!tab.mounted) {
       syncWebOverlay(true, target);
     } else {
-      state.webLoading = true;
+      tab.loading = true;
       renderTopBar();
       renderContent(false);
-      tauriInvoke("web_navigate", { url: target })
-        .then(() => {
-          requestAnimationFrame(() => {
-            if (state.platform === "web" && !state.webViewHome) {
-              syncWebOverlay(false);
-            }
-          });
-        })
-        .catch((err) => {
-          state.webLoading = false;
-          state.webError = String(err || "No se pudo navegar");
-          state.webViewHome = true;
-          renderAll(false);
-        });
+      updateWebLoadingUi();
+      requestAnimationFrame(() => syncWebOverlay(false));
+      tauriInvoke("web_navigate", { tabId: tab.slot, url: target }).catch((err) => {
+        tab.loading = false;
+        tab.error = String(err || "No se pudo navegar");
+        tab.viewHome = true;
+        if (state.platform === "web") renderAll(false);
+      });
     }
   }
 
   function syncWebOverlay(openIfNeeded = false, initialUrl = "") {
+    const tab = activeWebTab();
     const shouldShow =
       state.platform === "web" &&
       !state.playerOpen &&
       !state.modal &&
       !state.userMenuOpen &&
       !state.fullscreen &&
-      !state.webViewHome &&
-      !state.webLoading;
+      Boolean(tab) &&
+      !tab.viewHome;
 
     if (shouldShow) {
       ensureDiscordEventListeners();
-      const rect = getDiscordRect();
+      const rect = getWebRect();
       if (rect.width < 50 || rect.height < 50) return;
-      if (!state.webMounted && !state.webLoading && openIfNeeded) {
-        state.webLoading = true;
-        state.webError = "";
+      if (!tab.mounted && !tab.loading && openIfNeeded) {
+        tab.loading = true;
+        tab.error = "";
         renderTopBar();
         if (state.platform === "web") renderContent(false);
-        tauriInvoke("web_open", { url: initialUrl || state.webUrl || null, ...rect, visible: true })
+        const openingSlot = tab.slot;
+        tauriInvoke("web_open", {
+          tabId: openingSlot,
+          url: initialUrl || tab.url || null,
+          ...rect,
+          visible: true,
+        })
           .then(() => {
-            state.webLoading = false;
-            state.webMounted = true;
+            const cur = getWebTab(openingSlot);
+            if (!cur) return;
+            cur.mounted = true;
+            cur.loading = false;
             renderTopBar();
-            if (state.platform === "web") renderContent(false);
-            requestAnimationFrame(() => syncWebOverlay(false));
+            if (state.platform === "web") {
+              renderContent(false);
+              updateWebLoadingUi();
+              requestAnimationFrame(() => syncWebOverlay(false));
+            }
           })
           .catch((err) => {
-            state.webLoading = false;
-            state.webMounted = false;
-            state.webViewHome = true;
-            state.webError = String(err || "No se pudo abrir la web");
+            const cur = getWebTab(openingSlot);
+            if (!cur) return;
+            cur.loading = false;
+            cur.mounted = false;
+            cur.viewHome = true;
+            cur.error = String(err || "No se pudo abrir la web");
             if (state.platform === "web") renderAll(false);
           });
-      } else if (state.webMounted) {
-        tauriInvoke("web_set_bounds", { ...rect, visible: true }).catch(() => {});
+      } else if (tab.mounted) {
+        tauriInvoke("web_set_bounds", { tabId: tab.slot, ...rect, visible: true }).catch(() => {});
       }
-    } else if (state.webMounted) {
-      tauriInvoke("web_set_bounds", { x: 0, y: 0, width: 100, height: 100, visible: false }).catch(() => {});
+    } else if (anyWebMounted()) {
+      tauriInvoke("web_hide_all").catch(() => {});
     }
   }
 
@@ -3201,10 +3321,12 @@
   function renderBottomBar() {
     const bar = document.getElementById("bar-slim");
     const show = state.musicActive && Boolean(state.playingMusic) && (!state.playerOpen || state.playerKind === "music") && !state.fullscreen;
+    const wasHidden = bar.classList.contains("hidden");
+    const visibilityChanged = wasHidden !== !show;
     bar.classList.toggle("hidden", !show);
     if (!show) {
       updatePipPeekVisibility();
-      requestAnimationFrame(() => syncDiscordOverlay(false));
+      if (visibilityChanged) requestAnimationFrame(() => syncDiscordOverlay(false));
       return;
     }
 
@@ -3248,7 +3370,7 @@
       </div>
     `;
     updatePipPeekVisibility();
-    requestAnimationFrame(() => syncDiscordOverlay(false));
+    if (visibilityChanged) requestAnimationFrame(() => syncDiscordOverlay(false));
   }
 
   function ensureGlobalEventListeners() {
@@ -3278,21 +3400,28 @@
     });
 
     evApi.listen("web-loading", (ev) => {
-      const loading = Boolean(ev && ev.payload && ev.payload.loading);
-      if (state.webLoading === loading) return;
-      state.webLoading = loading;
-      if (state.platform === "web" && !state.webViewHome) {
-        renderContent(false);
-        if (!loading) requestAnimationFrame(() => syncWebOverlay(false));
+      const p = ev && ev.payload;
+      if (!p) return;
+      const tab = getWebTab(p.tabId);
+      if (!tab) return;
+      const loading = Boolean(p.loading);
+      if (tab.loading === loading) return;
+      tab.loading = loading;
+      if (state.platform === "web") {
+        updateWebLoadingUi();
       }
     });
 
     evApi.listen("web-nav", (ev) => {
-      const url = ev && ev.payload && ev.payload.url;
+      const p = ev && ev.payload;
+      const url = p && p.url;
       if (!url || !/^https?:\/\//i.test(url)) return;
-      state.webUrl = url;
-      state.webInput = url;
-      if (state.platform === "web") {
+      const tab = getWebTab(p.tabId);
+      if (!tab) return;
+      tab.url = url;
+      tab.input = url;
+      updateWebTabTitleDom(tab);
+      if (state.platform === "web" && tab.slot === state.activeWebTabSlot) {
         const inp = document.getElementById("web-top-input");
         if (inp && document.activeElement !== inp) inp.value = url;
       }
@@ -3301,25 +3430,25 @@
     evApi.listen("web-meta", (ev) => {
       const p = ev && ev.payload;
       if (!p || !p.url || !/^https?:\/\//i.test(p.url)) return;
-      state.webUrl = p.url;
-      state.webTitle = p.title || "";
-      state.webInput = p.url;
-      if (state.webLoading) {
-        state.webLoading = false;
-        if (state.platform === "web" && !state.webViewHome) {
-          renderContent(false);
-          requestAnimationFrame(() => syncWebOverlay(false));
-        }
-      }
+      const tab = getWebTab(p.tabId);
+      if (!tab) return;
+      tab.url = p.url;
+      tab.title = p.title || "";
+      tab.input = p.url;
+      tab.loading = false;
       recordWebHistory(p.url, p.title || "");
+      updateWebTabTitleDom(tab);
       if (state.platform === "web") {
-        const inp = document.getElementById("web-top-input");
-        if (inp && document.activeElement !== inp) inp.value = p.url;
-        const favBtn = document.querySelector('[data-action="web-toggle-bookmark"]');
-        if (favBtn) {
-          const on = (state.webBookmarks || []).some((b) => b.url === p.url);
-          favBtn.classList.toggle("fav-on", on);
-          favBtn.textContent = on ? "★" : "☆";
+        updateWebLoadingUi();
+        if (tab.slot === state.activeWebTabSlot) {
+          const inp = document.getElementById("web-top-input");
+          if (inp && document.activeElement !== inp) inp.value = p.url;
+          const favBtn = document.querySelector('[data-action="web-toggle-bookmark"]');
+          if (favBtn) {
+            const on = (state.webBookmarks || []).some((b) => b.url === p.url);
+            favBtn.classList.toggle("fav-on", on);
+            favBtn.textContent = on ? "★" : "☆";
+          }
         }
       }
     });
@@ -3731,7 +3860,7 @@
     if (!queue.length) return;
     const idx = queue.findIndex((x) => state.playingMusic && x.id === state.playingMusic.id);
     const nextIdx = idx < 0 ? 0 : (idx + dir + queue.length) % queue.length;
-    openMedia(queue[nextIdx].id, "music", { fromQueue: true });
+    openMedia(queue[nextIdx].id, "music", { fromQueue: true, preserveView: true });
   }
 
   if (sysLightMql && sysLightMql.addEventListener) {
@@ -4177,60 +4306,129 @@
         renderModal();
         return;
       }
+      if (act === "web-tab-select") {
+        const slot = Number(actionEl.dataset.slot);
+        const tab = getWebTab(slot);
+        if (!tab) return;
+        state.activeWebTabSlot = tab.slot;
+        renderTopBar();
+        renderContent(false);
+        updateWebLoadingUi();
+        requestAnimationFrame(() => syncWebOverlay(false));
+        return;
+      }
+      if (act === "web-tab-new") {
+        if (state.webTabs.length >= 3) return;
+        const reqSlot = actionEl.dataset.slot !== undefined ? Number(actionEl.dataset.slot) : undefined;
+        const slot = (reqSlot !== undefined && [0, 1, 2].includes(reqSlot) && !getWebTab(reqSlot))
+          ? reqSlot
+          : nextFreeWebSlot();
+        if (slot === undefined) return;
+        state.webTabs.push(createWebTab(slot));
+        state.webTabs.sort((a, b) => a.slot - b.slot);
+        state.activeWebTabSlot = slot;
+        syncWebOverlay(false);
+        renderTopBar();
+        renderContent(false);
+        return;
+      }
+      if (act === "web-tab-close") {
+        e.stopPropagation();
+        const slot = Number(actionEl.dataset.slot);
+        const idx = state.webTabs.findIndex((t) => t.slot === slot);
+        if (idx < 0) return;
+        const tab = state.webTabs[idx];
+        if (tab.mounted) {
+          tauriInvoke("web_close_tab", { tabId: slot }).catch(() => {});
+        }
+        if (state.webTabs.length === 1) {
+          state.webTabs[0] = createWebTab(slot);
+          state.activeWebTabSlot = slot;
+        } else {
+          state.webTabs.splice(idx, 1);
+          if (state.activeWebTabSlot === slot) {
+            const next = state.webTabs[Math.min(idx, state.webTabs.length - 1)];
+            state.activeWebTabSlot = next.slot;
+          }
+        }
+        renderTopBar();
+        renderContent(false);
+        updateWebLoadingUi();
+        requestAnimationFrame(() => syncWebOverlay(false));
+        return;
+      }
       if (act === "web-back") {
-        tauriInvoke("web_back").catch(() => {});
+        const tab = activeWebTab();
+        if (tab && tab.mounted) tauriInvoke("web_back", { tabId: tab.slot }).catch(() => {});
         return;
       }
       if (act === "web-forward") {
-        tauriInvoke("web_forward").catch(() => {});
+        const tab = activeWebTab();
+        if (tab && tab.mounted) tauriInvoke("web_forward", { tabId: tab.slot }).catch(() => {});
         return;
       }
       if (act === "web-reload") {
-        tauriInvoke("web_reload").catch(() => {});
+        const tab = activeWebTab();
+        if (tab && tab.mounted) {
+          tab.loading = true;
+          updateWebLoadingUi();
+          tauriInvoke("web_reload", { tabId: tab.slot }).catch(() => {});
+        }
         return;
       }
       if (act === "web-home") {
-        state.webViewHome = true;
-        syncWebOverlay(false);
-        renderAll(false);
+        const tab = activeWebTab();
+        if (tab) {
+          tab.viewHome = true;
+          syncWebOverlay(false);
+          renderTopBar();
+          renderContent(false);
+        }
         return;
       }
       if (act === "web-resume") {
-        if (state.webMounted) {
-          state.webViewHome = false;
-          renderAll(false);
+        const targetSlot = actionEl.dataset.slot !== undefined
+          ? Number(actionEl.dataset.slot)
+          : state.activeWebTabSlot;
+        const tab = getWebTab(targetSlot);
+        if (tab && tab.mounted) {
+          state.activeWebTabSlot = tab.slot;
+          tab.viewHome = false;
+          renderTopBar();
+          renderContent(false);
+          updateWebLoadingUi();
           requestAnimationFrame(() => syncWebOverlay(false));
         }
         return;
       }
       if (act === "web-hibernate") {
         tauriInvoke("web_hibernate").catch(() => {});
-        state.webLoading = false;
-        state.webMounted = false;
-        state.webViewHome = true;
-        state.webError = "";
-        renderAll(false);
+        state.webTabs = [createWebTab(0)];
+        state.activeWebTabSlot = 0;
+        renderTopBar();
+        renderContent(false);
         return;
       }
       if (act === "web-toggle-bookmark") {
-        if (!state.webUrl) return;
+        const tab = activeWebTab();
+        if (!tab || !tab.url) return;
         const list = Array.isArray(state.webBookmarks) ? state.webBookmarks.slice() : [];
-        const idx = list.findIndex((b) => b.url === state.webUrl);
+        const idx = list.findIndex((b) => b.url === tab.url);
         if (idx >= 0) {
           list.splice(idx, 1);
         } else {
-          let host = state.webUrl;
-          try { host = new URL(state.webUrl).hostname.replace(/^www\./i, ""); } catch (_) {}
+          let host = tab.url;
+          try { host = new URL(tab.url).hostname.replace(/^www\./i, ""); } catch (_) {}
           list.unshift({
-            title: (state.webTitle || "").trim() || host,
-            url: state.webUrl,
+            title: (tab.title || "").trim() || host,
+            url: tab.url,
             added_at: Math.floor(Date.now() / 1000),
           });
         }
         state.webBookmarks = list.slice(0, 40);
         scheduleSaveState();
         renderTopBar();
-        if (state.webViewHome) renderContent(false);
+        if (tab.viewHome) renderContent(false);
         return;
       }
       if (act === "web-remove-bookmark") {

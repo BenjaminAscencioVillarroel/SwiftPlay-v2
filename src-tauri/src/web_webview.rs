@@ -1,9 +1,14 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use tauri::webview::{Color, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, WebviewBuilder};
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, Rect, Size, Webview, WebviewUrl};
+use std::sync::atomic::{AtomicIsize, Ordering};
+use tauri::webview::{
+    Color, NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, WebviewBuilder,
+};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position, Rect, Size, Webview,
+    WebviewUrl,
+};
 
-pub const WEB_LABEL: &str = "web-child";
-static WEB_VISIBLE: AtomicBool = AtomicBool::new(false);
+pub const WEB_LABELS: [&str; 3] = ["web-tab-0", "web-tab-1", "web-tab-2"];
+static ACTIVE_WEB_TAB: AtomicIsize = AtomicIsize::new(-1);
 
 const DEFAULT_WEB_URL: &str = "https://www.google.com/";
 const WEB_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
@@ -93,8 +98,11 @@ const WEB_INIT_SCRIPT: &str = r#"
 })();
 "#;
 
-pub fn is_web_visible() -> bool {
-    WEB_VISIBLE.load(Ordering::SeqCst)
+fn label_for_tab(tab_id: usize) -> Result<&'static str, String> {
+    WEB_LABELS
+        .get(tab_id)
+        .copied()
+        .ok_or_else(|| format!("Pestaña web inválida: {tab_id}"))
 }
 
 fn focus_main_webview(app: &AppHandle) {
@@ -107,35 +115,70 @@ fn set_web_page_hidden(wv: &Webview, hidden: bool) {
     let js = if hidden {
         "window.__SP_WEB_HIDDEN = true; try { if (document.documentElement) document.documentElement.classList.add('sp-web-hidden'); window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange')); } catch (_) {}"
     } else {
-        "window.__SP_WEB_HIDDEN = false; try { if (document.documentElement) document.documentElement.classList.remove('sp-web-hidden'); document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')); } catch (_) {}"
+        "window.__SP_WEB_HIDDEN = false; try { if (document.documentElement) document.documentElement.classList.remove('sp-web-hidden'); document.dispatchEvent(new Event('visibilitychange')); } catch (_) {}"
     };
     let _ = wv.eval(js);
 }
 
-fn apply_web_visibility(app: &AppHandle, wv: &Webview, visible: bool) {
-    if visible {
-        WEB_VISIBLE.store(true, Ordering::SeqCst);
-        let _ = wv.show();
-        crate::discord_webview::sync_zorder_for_app(app);
-        crate::set_webview_memory_low(wv, false);
-        set_web_page_hidden(wv, false);
-        let _ = wv.set_focus();
-    } else {
-        let _ = wv.hide();
-        if WEB_VISIBLE.swap(false, Ordering::SeqCst) {
-            focus_main_webview(app);
+fn apply_active_web_tab(app: &AppHandle, active: Option<(usize, Rect)>) {
+    let next_active = active.map(|(idx, _)| idx as isize).unwrap_or(-1);
+    let prev = ACTIVE_WEB_TAB.swap(next_active, Ordering::SeqCst);
+
+    for (idx, lbl) in WEB_LABELS.iter().enumerate() {
+        let Some(wv) = app.get_webview(lbl) else {
+            continue;
+        };
+        if let Some((active_idx, ref rect)) = active {
+            if idx == active_idx {
+                let _ = wv.set_bounds(Rect {
+                    position: rect.position,
+                    size: rect.size,
+                });
+                let _ = wv.show();
+                crate::set_webview_memory_low(&wv, false);
+                set_web_page_hidden(&wv, false);
+                continue;
+            }
         }
-        set_web_page_hidden(wv, true);
-        crate::set_webview_memory_low(wv, true);
+        let _ = wv.hide();
+        set_web_page_hidden(&wv, true);
+        crate::set_webview_memory_low(&wv, true);
+    }
+
+    if active.is_some() {
+        crate::discord_webview::sync_zorder_for_app(app);
+    } else if prev >= 0 {
+        focus_main_webview(app);
         crate::sys_metrics::schedule_trim_memory_delayed(1500);
     }
 }
 
-pub fn close_web(app: &AppHandle) {
-    if let Some(wv) = app.get_webview(WEB_LABEL) {
-        let _ = wv.close();
+pub fn set_all_web_memory_low(app: &AppHandle, low: bool) {
+    for lbl in WEB_LABELS {
+        if let Some(wv) = app.get_webview(lbl) {
+            crate::set_webview_memory_low(&wv, low);
+        }
     }
-    WEB_VISIBLE.store(false, Ordering::SeqCst);
+}
+
+pub fn restore_active_web_memory(app: &AppHandle) {
+    let idx = ACTIVE_WEB_TAB.load(Ordering::SeqCst);
+    if idx >= 0 {
+        if let Some(lbl) = WEB_LABELS.get(idx as usize) {
+            if let Some(wv) = app.get_webview(lbl) {
+                crate::set_webview_memory_low(&wv, false);
+            }
+        }
+    }
+}
+
+pub fn close_web(app: &AppHandle) {
+    for lbl in WEB_LABELS {
+        if let Some(wv) = app.get_webview(lbl) {
+            let _ = wv.close();
+        }
+    }
+    ACTIVE_WEB_TAB.store(-1, Ordering::SeqCst);
 }
 
 fn parse_target_url(raw: Option<String>) -> Result<tauri::Url, String> {
@@ -152,9 +195,17 @@ fn parse_target_url(raw: Option<String>) -> Result<tauri::Url, String> {
     }
 }
 
+fn make_rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
+    Rect {
+        position: Position::Logical(LogicalPosition::new(x.max(0.0), y.max(0.0))),
+        size: Size::Logical(LogicalSize::new(width.max(100.0), height.max(100.0))),
+    }
+}
+
 #[tauri::command]
 pub async fn web_open(
     app: AppHandle,
+    tab_id: usize,
     url: Option<String>,
     x: f64,
     y: f64,
@@ -162,24 +213,30 @@ pub async fn web_open(
     height: f64,
     visible: bool,
 ) -> Result<bool, String> {
+    let label = label_for_tab(tab_id)?;
     let px = x.max(0.0);
     let py = y.max(0.0);
     let pw = width.max(100.0);
     let ph = height.max(100.0);
     let has_explicit_url = url.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false);
     let parsed_url = parse_target_url(url)?;
+    let rect = make_rect(px, py, pw, ph);
 
-    if let Some(existing) = app.get_webview(WEB_LABEL) {
-        let _ = existing.set_bounds(Rect {
-            position: Position::Logical(LogicalPosition::new(px, py)),
-            size: Size::Logical(LogicalSize::new(pw, ph)),
-        });
+    if let Some(existing) = app.get_webview(label) {
         if has_explicit_url {
             crate::set_webview_memory_low(&existing, false);
             let _ = existing.eval("try{window.stop();}catch(_){}");
             let _ = existing.navigate(parsed_url);
         }
-        apply_web_visibility(&app, &existing, visible);
+        if visible {
+            apply_active_web_tab(&app, Some((tab_id, rect)));
+        } else if ACTIVE_WEB_TAB.load(Ordering::SeqCst) == tab_id as isize {
+            apply_active_web_tab(&app, None);
+        } else {
+            let _ = existing.hide();
+            set_web_page_hidden(&existing, true);
+            crate::set_webview_memory_low(&existing, true);
+        }
         return Ok(true);
     }
 
@@ -193,23 +250,16 @@ pub async fn web_open(
         let app_nw = app_clone.clone();
         let app_pl = app_clone.clone();
         // Sin data_directory separado, WebView2 reutiliza el mismo Browser, GPU y red de "main".
-        let builder = WebviewBuilder::new(WEB_LABEL, WebviewUrl::External(parsed_url))
+        let builder = WebviewBuilder::new(label, WebviewUrl::External(parsed_url))
             .user_agent(WEB_USER_AGENT)
             .background_color(Color(11, 12, 14, 255))
             .initialization_script(WEB_INIT_SCRIPT)
-            .on_page_load(move |wv, payload| {
-                match payload.event() {
-                    PageLoadEvent::Started => {
-                        let _ = app_pl.emit("web-loading", serde_json::json!({ "loading": true }));
-                    }
-                    PageLoadEvent::Finished => {
-                        if WEB_VISIBLE.load(Ordering::SeqCst) {
-                            let _ = wv.show();
-                            crate::discord_webview::sync_zorder_for_app(&app_pl);
-                        }
-                        let _ = app_pl.emit("web-loading", serde_json::json!({ "loading": false }));
-                    }
-                }
+            .on_page_load(move |_wv, payload| {
+                let loading = matches!(payload.event(), PageLoadEvent::Started);
+                let _ = app_pl.emit(
+                    "web-loading",
+                    serde_json::json!({ "tabId": tab_id, "loading": loading }),
+                );
             })
             .on_navigation(move |nav_url| {
                 if nav_url.host_str() == Some("swiftplay.local") {
@@ -226,7 +276,11 @@ pub async fn web_open(
                         if meta_url.starts_with("http://") || meta_url.starts_with("https://") {
                             let _ = app_nav.emit(
                                 "web-meta",
-                                serde_json::json!({ "url": meta_url, "title": meta_title }),
+                                serde_json::json!({
+                                    "tabId": tab_id,
+                                    "url": meta_url,
+                                    "title": meta_title
+                                }),
                             );
                         }
                         return false;
@@ -245,7 +299,7 @@ pub async fn web_open(
                 if matches!(nav_url.scheme(), "http" | "https") {
                     let _ = app_nav.emit(
                         "web-nav",
-                        serde_json::json!({ "url": nav_url.as_str() }),
+                        serde_json::json!({ "tabId": tab_id, "url": nav_url.as_str() }),
                     );
                 }
                 true
@@ -268,7 +322,7 @@ pub async fn web_open(
                     return NewWindowResponse::Allow;
                 }
                 if matches!(new_url.scheme(), "http" | "https") {
-                    if let Some(wv) = app_nw.get_webview(WEB_LABEL) {
+                    if let Some(wv) = app_nw.get_webview(label) {
                         crate::set_webview_memory_low(&wv, false);
                         let _ = wv.eval("try{window.stop();}catch(_){}");
                         let _ = wv.navigate(new_url);
@@ -277,7 +331,7 @@ pub async fn web_open(
                 NewWindowResponse::Deny
             });
 
-        let child = win
+        let _child = win
             .add_child(
                 builder,
                 LogicalPosition::new(px, py),
@@ -286,12 +340,14 @@ pub async fn web_open(
             .map_err(|e| format!("No se pudo montar Web: {}", e))?;
 
         if visible {
-            let _ = child.set_bounds(Rect {
-                position: Position::Logical(LogicalPosition::new(px, py)),
-                size: Size::Logical(LogicalSize::new(pw, ph)),
-            });
+            apply_active_web_tab(&app_clone, Some((tab_id, make_rect(px, py, pw, ph))));
+        } else {
+            if let Some(wv) = app_clone.get_webview(label) {
+                let _ = wv.hide();
+                set_web_page_hidden(&wv, true);
+                crate::set_webview_memory_low(&wv, true);
+            }
         }
-        apply_web_visibility(&app_clone, &child, visible);
         Ok(true)
     })
     .await
@@ -299,12 +355,12 @@ pub async fn web_open(
 }
 
 #[tauri::command]
-pub async fn web_navigate(app: AppHandle, url: String) -> Result<bool, String> {
+pub async fn web_navigate(app: AppHandle, tab_id: usize, url: String) -> Result<bool, String> {
+    let label = label_for_tab(tab_id)?;
     let parsed_url = parse_target_url(Some(url))?;
-    if let Some(wv) = app.get_webview(WEB_LABEL) {
+    if let Some(wv) = app.get_webview(label) {
         crate::set_webview_memory_low(&wv, false);
         let _ = wv.eval("try{window.stop();}catch(_){}");
-        let _ = wv.hide();
         wv.navigate(parsed_url)
             .map_err(|e| format!("Error navegando: {}", e))?;
         return Ok(true);
@@ -315,30 +371,35 @@ pub async fn web_navigate(app: AppHandle, url: String) -> Result<bool, String> {
 #[tauri::command]
 pub async fn web_set_bounds(
     app: AppHandle,
+    tab_id: usize,
     x: f64,
     y: f64,
     width: f64,
     height: f64,
     visible: bool,
 ) -> Result<bool, String> {
-    let Some(wv) = app.get_webview(WEB_LABEL) else {
+    let label = label_for_tab(tab_id)?;
+    if app.get_webview(label).is_none() {
         return Ok(false);
-    };
+    }
     if visible && width > 40.0 && height > 40.0 {
-        let _ = wv.set_bounds(Rect {
-            position: Position::Logical(LogicalPosition::new(x.max(0.0), y.max(0.0))),
-            size: Size::Logical(LogicalSize::new(width.max(100.0), height.max(100.0))),
-        });
-        apply_web_visibility(&app, &wv, true);
-    } else {
-        apply_web_visibility(&app, &wv, false);
+        apply_active_web_tab(&app, Some((tab_id, make_rect(x, y, width, height))));
+    } else if ACTIVE_WEB_TAB.load(Ordering::SeqCst) == tab_id as isize {
+        apply_active_web_tab(&app, None);
     }
     Ok(true)
 }
 
 #[tauri::command]
-pub async fn web_back(app: AppHandle) -> Result<bool, String> {
-    if let Some(wv) = app.get_webview(WEB_LABEL) {
+pub async fn web_hide_all(app: AppHandle) -> Result<bool, String> {
+    apply_active_web_tab(&app, None);
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn web_back(app: AppHandle, tab_id: usize) -> Result<bool, String> {
+    let label = label_for_tab(tab_id)?;
+    if let Some(wv) = app.get_webview(label) {
         wv.eval("window.history.back()")
             .map_err(|e| format!("Error retrocediendo: {}", e))?;
         return Ok(true);
@@ -347,8 +408,9 @@ pub async fn web_back(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn web_forward(app: AppHandle) -> Result<bool, String> {
-    if let Some(wv) = app.get_webview(WEB_LABEL) {
+pub async fn web_forward(app: AppHandle, tab_id: usize) -> Result<bool, String> {
+    let label = label_for_tab(tab_id)?;
+    if let Some(wv) = app.get_webview(label) {
         wv.eval("window.history.forward()")
             .map_err(|e| format!("Error avanzando: {}", e))?;
         return Ok(true);
@@ -357,8 +419,9 @@ pub async fn web_forward(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn web_reload(app: AppHandle) -> Result<bool, String> {
-    if let Some(wv) = app.get_webview(WEB_LABEL) {
+pub async fn web_reload(app: AppHandle, tab_id: usize) -> Result<bool, String> {
+    let label = label_for_tab(tab_id)?;
+    if let Some(wv) = app.get_webview(label) {
         wv.eval("window.location.reload()")
             .map_err(|e| format!("Error recargando Web: {}", e))?;
         return Ok(true);
@@ -367,18 +430,44 @@ pub async fn web_reload(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn web_hibernate(app: AppHandle) -> Result<bool, String> {
-    if let Some(wv) = app.get_webview(WEB_LABEL) {
+pub async fn web_close_tab(app: AppHandle, tab_id: usize) -> Result<bool, String> {
+    let label = label_for_tab(tab_id)?;
+    if let Some(wv) = app.get_webview(label) {
         wv.close()
-            .map_err(|e| format!("Error cerrando Web: {}", e))?;
+            .map_err(|e| format!("Error cerrando pestaña web: {}", e))?;
     }
-    if WEB_VISIBLE.swap(false, Ordering::SeqCst) {
+    if ACTIVE_WEB_TAB.compare_exchange(
+        tab_id as isize,
+        -1,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    ).is_ok()
+    {
         focus_main_webview(&app);
+        crate::sys_metrics::schedule_trim_memory_delayed(1500);
     }
     Ok(true)
 }
 
 #[tauri::command]
-pub fn web_is_mounted(app: AppHandle) -> bool {
-    app.get_webview(WEB_LABEL).is_some()
+pub async fn web_hibernate(app: AppHandle) -> Result<bool, String> {
+    for lbl in WEB_LABELS {
+        if let Some(wv) = app.get_webview(lbl) {
+            wv.close()
+                .map_err(|e| format!("Error cerrando Web: {}", e))?;
+        }
+    }
+    if ACTIVE_WEB_TAB.swap(-1, Ordering::SeqCst) >= 0 {
+        focus_main_webview(&app);
+    }
+    crate::sys_metrics::schedule_trim_memory_delayed(1500);
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn web_is_mounted(app: AppHandle, tab_id: usize) -> bool {
+    label_for_tab(tab_id)
+        .ok()
+        .and_then(|lbl| app.get_webview(lbl))
+        .is_some()
 }

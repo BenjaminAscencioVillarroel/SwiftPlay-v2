@@ -1173,12 +1173,12 @@ pub fn run() {
                                 "main",
                                 discord_webview::DISCORD_LABEL,
                                 gemini_webview::GEMINI_LABEL,
-                                web_webview::WEB_LABEL,
                             ] {
                                 if let Some(wv) = app.get_webview(label) {
                                     set_webview_memory_low(&wv, true);
                                 }
                             }
+                            web_webview::set_all_web_memory_low(app, true);
                             sys_metrics::schedule_trim_memory_delayed(1200);
                         } else {
                             if let Some(wv) = app.get_webview("main") {
@@ -1194,11 +1194,7 @@ pub fn run() {
                                     set_webview_memory_low(&wv, false);
                                 }
                             }
-                            if web_webview::is_web_visible() {
-                                if let Some(wv) = app.get_webview(web_webview::WEB_LABEL) {
-                                    set_webview_memory_low(&wv, false);
-                                }
-                            }
+                            web_webview::restore_active_web_memory(app);
                         }
                     }
                 }
@@ -1273,9 +1269,11 @@ pub fn run() {
             web_webview::web_open,
             web_webview::web_navigate,
             web_webview::web_set_bounds,
+            web_webview::web_hide_all,
             web_webview::web_back,
             web_webview::web_forward,
             web_webview::web_reload,
+            web_webview::web_close_tab,
             web_webview::web_hibernate,
             web_webview::web_is_mounted,
             hotkeys::update_global_hotkeys
