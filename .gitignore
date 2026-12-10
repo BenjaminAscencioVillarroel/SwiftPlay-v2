@@ -36,3 +36,6 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Tickets sincronizados en su propia rama dedicada (origin/tickets)
+TICKETS.md

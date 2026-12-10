@@ -79,6 +79,7 @@ pub struct MusicSavedTrack {
     pub artwork: String,
     pub playlist_id: Option<String>,
     pub browse_id: Option<String>,
+    pub artist_id: Option<String>,
 }
 
 impl Default for MusicSavedTrack {
@@ -93,6 +94,7 @@ impl Default for MusicSavedTrack {
             artwork: String::new(),
             playlist_id: None,
             browse_id: None,
+            artist_id: None,
         }
     }
 }

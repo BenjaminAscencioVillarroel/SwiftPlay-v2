@@ -81,6 +81,13 @@
           ? `<div class="yt-thumb-progress"><span style="width:${Math.min(100, Math.round(watchedPct))}%"></span></div>`
           : "";
 
+        const isKickCat = kind === "kick" && item.meta && !["kick", "offline", "desconectado", "en directo"].includes(String(item.meta).trim().toLowerCase());
+        const metaSubHtml = item.meta
+          ? (isKickCat
+            ? ` · <span class="link-kick-cat" data-kick-cat="${esc(item.gameSlug || "")}" data-kick-cat-name="${esc(item.meta)}" title="Ver más transmisiones de ${esc(item.meta)}">${esc(item.meta)}</span>`
+            : ` · ${esc(item.meta)}`)
+          : "";
+
         return `
         <article class="media-card ${cardAnimClass(animate)}" ${delayStyle(delay, animate)} data-open-id="${esc(item.id)}" data-open-kind="${kind}">
           <div class="media-thumb">
@@ -96,7 +103,7 @@
             <div class="media-info">
               <div class="media-title">${esc(item.title)}</div>
               <div class="media-sub">
-                <span class="link-author" data-channel="${esc(chanKey)}" data-channel-name="${esc(item.author)}">${esc(item.author)}</span>${item.meta ? ` · ${esc(item.meta)}` : ""}
+                <span class="link-author" data-channel="${esc(chanKey)}" data-channel-name="${esc(item.author)}">${esc(item.author)}</span>${metaSubHtml}
               </div>
             </div>
             ${starBtn}
@@ -261,13 +268,17 @@
         const avatarHtml = chObj && chObj.avatarUrl
           ? `<img class="avatar-img" src="${esc(chObj.avatarUrl)}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />`
           : "";
+        const chCanCat = p === "kick" && chObj && chObj.live && chObj.meta && !["kick", "offline", "desconectado"].includes(String(chObj.meta).trim().toLowerCase());
+        const chMetaLabel = chCanCat
+          ? `<span class="link-kick-cat" data-kick-cat="${esc(chObj.gameSlug || "")}" data-kick-cat-name="${esc(chObj.meta)}" title="Ver más transmisiones de ${esc(chObj.meta)}">${esc(chObj.meta)}</span>`
+          : esc(chObj ? chObj.meta : "");
         return `
           <div class="channel-banner">
             <div class="channel-banner-left">
               <div class="channel-avatar-lg" style="position:relative;overflow:hidden">${esc(initial(chObj ? chObj.author : state.channelView))}${avatarHtml}</div>
               <div>
                 <div class="section-title">${esc(chObj ? chObj.author : state.channelView)}</div>
-                <div class="section-sub">${chObj && chObj.live ? `● EN VIVO · ${esc(chObj.meta)} · ${fmtViewers(chObj.viewers) || 0} espectadores` : (fStr || "Canal desconectado en este momento")}${chObj && chObj.bio ? ` · ${esc(chObj.bio)}` : ""}</div>
+                <div class="section-sub">${chObj && chObj.live ? `● EN VIVO · ${chMetaLabel} · ${fmtViewers(chObj.viewers) || 0} espectadores` : (fStr || "Canal desconectado en este momento")}${chObj && chObj.bio ? ` · ${esc(chObj.bio)}` : ""}</div>
               </div>
             </div>
             <div style="display:flex;align-items:center;gap:8px">
@@ -408,10 +419,109 @@
         `;
       }
 
+      const renderKickCategoryCard = (cat, idx = 0) => {
+        const delay = Math.min(480, idx * 35);
+        const vStr = fmtViewers(cat.viewers);
+        const tags = Array.isArray(cat.tags) ? cat.tags.slice(0, 2) : [];
+        return `
+          <article class="kick-cat-card ${cardAnimClass(animate)}" ${delayStyle(delay, animate)} data-kick-cat="${esc(cat.slug)}" data-kick-cat-name="${esc(cat.name)}">
+            <div class="kick-cat-poster">
+              ${SP.platformIconSvg("kick", "#53FC18", 34)}
+              ${cat.banner_url ? `<img class="kick-cat-img" src="${esc(cat.banner_url)}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />` : ""}
+              ${vStr ? `<span class="kick-cat-viewers">● ${esc(vStr)}</span>` : ""}
+            </div>
+            <div class="kick-cat-title" title="${esc(cat.name)}">${esc(cat.name)}</div>
+            <div class="kick-cat-sub">${esc(tags.length ? tags.join(" · ") : (cat.parent_name || "Categoría Kick"))}</div>
+          </article>`;
+      };
+
+      const isFavFn = (id) => state.favorites[p].has(String(id).toLowerCase());
+
+      if (p === "kick" && state.kickCategoryView) {
+        const cv = state.kickCategoryView;
+        const catInfo = cv.category || {};
+        const catTitle = cv.name || catInfo.name || cv.slug || "Categoría";
+        const catBanner = catInfo.banner_url || "";
+        const catTags = Array.isArray(catInfo.tags) ? catInfo.tags : [];
+        const totalViewers = fmtViewers(catInfo.viewers);
+        const curLang = cv.lang || "ES";
+        const catStreams = Array.isArray(cv.streams) ? cv.streams : [];
+        const cPageIdx = cv.page || 0;
+        const cPageCount = Math.max(1, Math.ceil(catStreams.length / 24));
+        const cSafePage = Math.min(cPageIdx, cPageCount - 1);
+        const cSlice = catStreams.slice(cSafePage * 24, (cSafePage + 1) * 24);
+        const backBtnLabel = cv.fromPlayer && state.playingVideo && state.playingVideo.kind === "kick"
+          ? "← Volver a la transmisión"
+          : "← Volver";
+
+        return `
+          <div class="kick-cat-banner">
+            <div class="kick-cat-banner-left">
+              <div class="kick-cat-banner-art">
+                ${SP.platformIconSvg("kick", "#53FC18", 28)}
+                ${catBanner ? `<img class="kick-cat-img" src="${esc(catBanner)}" alt="" onerror="this.remove()" />` : ""}
+              </div>
+              <div style="min-width:0">
+                <div class="kick-cat-eyebrow">CATEGORÍA EN KICK</div>
+                <div class="section-title">${esc(catTitle)}</div>
+                <div class="section-sub">
+                  ${totalViewers ? `<span style="color:#53FC18;font-weight:700">● ${esc(totalViewers)} espectadores globales</span> · ` : ""}
+                  ${catStreams.length ? `${catStreams.length} directos cargados (${curLang === "ES" ? "Español" : "Global"})` : (cv.loading ? "Buscando directos..." : "Sin directos en este filtro")}
+                  ${catTags.length ? ` · ${esc(catTags.join(" · "))}` : ""}
+                </div>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <button class="subtab-pill ${curLang === "ES" ? "active" : ""}" data-kick-cat-lang="ES">Español</button>
+              <button class="subtab-pill ${curLang === "ALL" ? "active" : ""}" data-kick-cat-lang="ALL">Global</button>
+              <button class="tool-btn" data-action="reload-kick-cat" title="Actualizar directos de la categoría">↻ Actualizar</button>
+              ${cPageCount > 1 ? renderPager(cPageCount, cSafePage, "data-kick-cat-page") : ""}
+              <button class="subtab-pill" data-action="close-kick-cat">${backBtnLabel}</button>
+            </div>
+          </div>
+          ${cv.loading
+            ? `<div style="padding:64px 16px;display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--muted)"><div class="spinner-ring"></div><div>Cargando transmisiones en "${esc(catTitle)}"...</div></div>`
+            : cv.error
+              ? `<div style="padding:52px 16px;text-align:center;color:var(--muted)"><div style="margin-bottom:12px">${esc(cv.error)}</div><button class="subtab-pill active" data-action="reload-kick-cat">Reintentar</button></div>`
+              : (!cSlice.length && curLang === "ES"
+                ? `<div style="padding:52px 16px;text-align:center;color:var(--muted);display:flex;flex-direction:column;align-items:center;gap:12px">
+                     <div>No hay directos en español en "${esc(catTitle)}" en este momento.</div>
+                     <button class="subtab-pill active" data-kick-cat-lang="ALL">Ver transmisiones Globales en ${esc(catTitle)} →</button>
+                   </div>`
+                : renderCardGrid(cSlice, "kick", state, animate, isFavFn, `No hay directos activos en "${catTitle}" ahora mismo.`))}
+        `;
+      }
+
+      if (p === "kick" && state.subtab === "Categorías") {
+        const kc = state.kickCategories || { loading: false, error: "", items: [] };
+        const cats = kc.items || [];
+        const catHeading = q
+          ? `Categorías en Kick para "${state.searchQuery}"`
+          : "Explorar categorías en Kick";
+        return `
+          <div class="section-head">
+            <div>
+              <div class="section-title">${esc(catHeading)}</div>
+              <div class="section-sub">Selecciona una categoría para ver quién está transmitiendo en vivo</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px">
+              ${q ? `<button class="subtab-pill" data-action="clear-search">Limpiar filtro</button>` : ""}
+              <button class="tool-btn" data-action="reload-kick-cats" title="Actualizar categorías">↻ Actualizar</button>
+            </div>
+          </div>
+          ${kc.loading && !cats.length
+            ? `<div style="padding:64px 16px;display:flex;flex-direction:column;align-items:center;gap:12px;color:var(--muted)"><div class="spinner-ring"></div><div>Cargando categorías populares de Kick...</div></div>`
+            : kc.error && !cats.length
+              ? `<div style="padding:52px 16px;text-align:center;color:var(--muted)"><div style="margin-bottom:12px">${esc(kc.error)}</div><button class="subtab-pill active" data-action="reload-kick-cats">Reintentar</button></div>`
+              : cats.length
+                ? `<div class="kick-cats-grid">${cats.map((c, i) => renderKickCategoryCard(c, i)).join("")}</div>`
+                : `<div style="padding:48px 16px;text-align:center;color:var(--muted)">No se encontraron categorías para "${esc(state.searchQuery)}".</div>`}
+        `;
+      }
+
       const liveFeed = state.liveFeeds && state.liveFeeds[p] ? state.liveFeeds[p] : { loading: false, error: "", items: [] };
       const allLiveItems = liveFeed.items || [];
       const pageIdx = state.pages[p] || 0;
-      const isFavFn = (id) => state.favorites[p].has(String(id).toLowerCase());
       const platName = p === "twitch" ? "Twitch" : "Kick";
       const titleLabel = q
         ? `Búsqueda en ${platName}: "${state.searchQuery}"`
@@ -450,7 +560,14 @@
       if (q) {
         const liveStreams = Array.isArray(liveFeed.streams) ? liveFeed.streams : allLiveItems.filter((x) => x.live);
         const matchedChannels = Array.isArray(liveFeed.channels) ? liveFeed.channels.slice(0, 12) : allLiveItems.slice(0, 12);
+        const matchedCats = p === "kick" && Array.isArray(liveFeed.categories) ? liveFeed.categories.slice(0, 6) : [];
         return `
+          ${matchedCats.length ? `
+            <div class="section-head">
+              <div><div class="section-title">Categorías</div></div>
+            </div>
+            <div class="kick-cats-grid compact" style="margin-bottom:22px">${matchedCats.map((c, i) => renderKickCategoryCard(c, i)).join("")}</div>
+          ` : ""}
           <div class="section-head">
             <div><div class="section-title">Streams en vivo</div></div>
             <button class="tool-btn" data-action="reload-live" title="Actualizar búsqueda">↻ Actualizar</button>
@@ -482,7 +599,6 @@
 
     renderMusic(state, animate) {
       const renderTrackThumb = (t, iconSize = 18) => {
-        const bg = esc((t && t.bg) || "#1E222E");
         const img = t && t.thumbUrl
           ? `<img class="music-art-img" src="${esc(t.thumbUrl)}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />`
           : "";
@@ -497,17 +613,36 @@
       const renderTrackRow = (t, idx, fromSrc = "list") => {
         const playing = state.playingMusic && state.playingMusic.id === t.id;
         const saved = state.myMusic && state.myMusic.has(t.id);
-        const subText = [t.author, t.album].filter(Boolean).join(" · ");
+        const authorName = t.author || "YouTube Music";
+        const canOpenArtist = authorName && authorName.toLowerCase() !== "youtube music";
+        const authorHtml = canOpenArtist
+          ? `<span class="ytm-inline-artist" data-open-ytm-artist="${esc(t.artistId || "")}" data-ytm-artist-name="${esc(authorName)}" data-ytm-artist-vid="${esc(t.id)}" title="Ver perfil de ${esc(authorName)}">${esc(authorName)}</span>`
+          : esc(authorName);
         return `
           <div class="track-row ${playing ? "playing" : ""} ${cardAnimClass(animate)}" ${delayStyle(idx * 45, animate)} data-open-id="${esc(t.id)}" data-open-kind="music" data-open-from="${fromSrc}">
             <div class="track-art-sm" style="background:${esc(t.bg || "#1E222E")}">${renderTrackThumb(t, 18)}${playing ? eqOverlayHtml() : ""}</div>
             <div style="min-width:0">
               <div class="track-row-title">${esc(t.title)}</div>
-              <div class="track-row-sub">${esc(subText || "YouTube Music")}</div>
+              <div class="track-row-sub">${authorHtml}${t.album ? ` · ${esc(t.album)}` : ""}</div>
             </div>
             <div class="track-row-sub">${playing ? (state.musicPaused ? "En pausa" : "Reproduciendo") : "Canción"}</div>
             <div class="track-row-sub" style="text-align:right">${esc(t.dur || "—")}</div>
             <button class="card-fav-btn ${saved ? "fav" : ""}" data-save-music="${esc(t.id)}" title="${saved ? "Quitar de Mi música" : "Guardar en Mi música"}">${saved ? "♥" : "♡"}</button>
+          </div>`;
+      };
+
+      const renderArtistStripCard = (a) => {
+        const av = a.thumbUrl
+          ? `<img class="avatar-img" src="${esc(a.thumbUrl)}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />`
+          : "";
+        return `
+          <div class="channel-row-card" data-svc="music" data-open-ytm-artist="${esc(a.browseId || a.artistId || "")}" data-ytm-artist-name="${esc(a.title)}">
+            <div class="channel-row-avatar">${esc(initial(a.title))}${av}</div>
+            <div class="channel-row-meta">
+              <div class="channel-row-name">${esc(a.title)}</div>
+              <div class="channel-row-sub">${esc(a.author || "Artista en YouTube Music")}</div>
+            </div>
+            <span class="subtab-pill" style="padding:4px 9px;font-size:11px;flex-shrink:0">Perfil →</span>
           </div>`;
       };
 
@@ -527,27 +662,30 @@
             ${(shelf.items || [])
               .map((item, colIdx) => {
                 const delay = Math.min(480, colIdx * 45 + shelfIdx * 25);
-                const isPl = item.kind === "playlist" || (!item.id && (item.browseId || item.playlistId));
-                const saved = !isPl && state.myMusic && state.myMusic.has(item.id);
-                const playing = !isPl && state.playingMusic && state.playingMusic.id === item.id;
-                const openAttrs = isPl
-                  ? `data-open-kind="ytm-playlist" data-ytm-browse="${esc(item.browseId || "")}" data-ytm-playlist="${esc(item.playlistId || "")}"`
-                  : `data-open-id="${esc(item.id)}" data-open-kind="music"`;
+                const isArtist = item.kind === "artist";
+                const isPl = !isArtist && (item.kind === "playlist" || (!item.id && (item.browseId || item.playlistId)));
+                const saved = !isPl && !isArtist && state.myMusic && state.myMusic.has(item.id);
+                const playing = !isPl && !isArtist && state.playingMusic && state.playingMusic.id === item.id;
+                const openAttrs = isArtist
+                  ? `data-open-ytm-artist="${esc(item.browseId || item.artistId || "")}" data-ytm-artist-name="${esc(item.title)}"`
+                  : isPl
+                    ? `data-open-kind="ytm-playlist" data-ytm-browse="${esc(item.browseId || "")}" data-ytm-playlist="${esc(item.playlistId || "")}"`
+                    : `data-open-id="${esc(item.id)}" data-open-kind="music"`;
                 const subMeta = [item.author, item.dur].filter(Boolean).join(" • ");
                 return `
                   <div class="music-tile ${playing ? "playing" : ""} ${cardAnimClass(animate)}" ${delayStyle(delay, animate)} ${openAttrs}>
-                    <div class="music-cover" style="background:${esc(item.bg || "#1E222E")}">
+                    <div class="music-cover ${isArtist ? "is-artist" : ""}" style="background:${esc(item.bg || "#1E222E")}">
                       <div class="music-cover-rings"></div>
                       ${renderTrackThumb(item, 42)}
-                      ${isPl ? `<span class="music-playlist-badge">Lista</span>` : ""}
-                      <div class="music-play-fab">▶</div>
+                      ${isArtist ? `<span class="music-playlist-badge">Artista</span>` : isPl ? `<span class="music-playlist-badge">Lista</span>` : ""}
+                      <div class="music-play-fab">${isArtist ? "→" : "▶"}</div>
                     </div>
                     <div class="music-tile-foot">
                       <div class="music-tile-txt">
                         <div class="music-title">${esc(item.title)}</div>
                         <div class="music-artist">${esc(subMeta || "YouTube Music")}</div>
                       </div>
-                      ${!isPl ? `<button class="tile-more-btn" data-save-music="${esc(item.id)}" title="${saved ? "Quitar de Mi música" : "Guardar en Mi música"}">${saved ? "♥" : "♡"}</button>` : ""}
+                      ${!isPl && !isArtist ? `<button class="tile-more-btn" data-save-music="${esc(item.id)}" title="${saved ? "Quitar de Mi música" : "Guardar en Mi música"}">${saved ? "♥" : "♡"}</button>` : ""}
                     </div>
                   </div>`;
               })
@@ -557,21 +695,22 @@
 
       if (state.ytmPlaylistView) {
         const pv = state.ytmPlaylistView;
+        const backLabel = state.ytmArtistView ? "← Volver al artista" : "← Volver";
         if (pv.loading) {
           return `
-            <div style="margin-bottom:14px"><button class="subtab-pill" data-action="close-ytm-playlist">← Volver a YouTube Music</button></div>
+            <div style="margin-bottom:14px"><button class="subtab-pill" data-action="close-ytm-playlist">${backLabel}</button></div>
             <div style="padding:48px;text-align:center;color:var(--muted)"><div class="spinner-ring" style="margin:0 auto 14px"></div><div>Cargando álbum o playlist...</div></div>`;
         }
         if (pv.error) {
           return `
-            <div style="margin-bottom:14px"><button class="subtab-pill" data-action="close-ytm-playlist">← Volver a YouTube Music</button></div>
+            <div style="margin-bottom:14px"><button class="subtab-pill" data-action="close-ytm-playlist">${backLabel}</button></div>
             <div style="padding:40px;text-align:center;color:var(--muted)"><div>${esc(pv.error)}</div></div>`;
         }
         const d = pv.data || { title: "Playlist", subtitle: "", artwork: "", tracks: [] };
         const plTracks = d.tracks || [];
         return `
           <div style="display:flex;align-items:center;gap:14px;margin-bottom:20px">
-            <button class="subtab-pill" data-action="close-ytm-playlist">← Volver</button>
+            <button class="subtab-pill" data-action="close-ytm-playlist">${backLabel}</button>
             ${d.artwork ? `<img src="${esc(d.artwork)}" style="width:54px;height:54px;border-radius:10px;object-fit:cover;border:1px solid var(--border)" alt="" onerror="this.remove()" />` : ""}
             <div style="min-width:0;flex:1">
               <div style="font-size:19px;font-weight:700">${esc(d.title)}</div>
@@ -584,17 +723,76 @@
           </div>`;
       }
 
+      if (state.ytmArtistView) {
+        const av = state.ytmArtistView;
+        const backText = av.fromPlayer && state.playingMusic ? "← Volver al reproductor" : "← Volver";
+        if (av.loading) {
+          return `
+            <div style="margin-bottom:14px"><button class="subtab-pill" data-action="close-ytm-artist">${backText}</button></div>
+            <div style="padding:52px;text-align:center;color:var(--muted)">
+              <div class="spinner-ring" style="margin:0 auto 14px"></div>
+              <div>Cargando perfil y canciones de ${esc(av.hintName || "artista")}...</div>
+            </div>`;
+        }
+        if (av.error) {
+          return `
+            <div style="margin-bottom:14px"><button class="subtab-pill" data-action="close-ytm-artist">${backText}</button></div>
+            <div style="padding:42px;text-align:center;color:var(--muted)">
+              <div style="margin-bottom:12px">${esc(av.error)}</div>
+              <button class="subtab-pill active" data-open-ytm-artist="${esc(av.browseId || "")}" data-ytm-artist-name="${esc(av.hintName || "")}" data-ytm-artist-vid="${esc(av.videoId || "")}">Reintentar</button>
+            </div>`;
+        }
+        const d = av.data || { name: av.hintName || "Artista", subtitle: "", description: "", avatar: "", banner: "", tracks: [], albums: [], singles: [] };
+        const aTracks = d.tracks || [];
+        const aAlbums = d.albums || [];
+        const aSingles = d.singles || [];
+        const heroImg = d.banner || d.avatar || (aTracks[0] && aTracks[0].thumbUrl) || "";
+        return `
+          <div class="ytm-artist-hero">
+            ${heroImg ? `<div class="ytm-artist-hero-bg"><img src="${esc(heroImg)}" alt="" aria-hidden="true" onerror="this.remove()" /></div>` : ""}
+            <div class="ytm-artist-hero-inner">
+              <div class="ytm-artist-avatar">${esc(initial(d.name))}${d.avatar ? `<img class="avatar-img" src="${esc(d.avatar)}" alt="" onerror="this.remove()" />` : ""}</div>
+              <div class="ytm-artist-meta">
+                <div class="ytm-artist-badge">PERFIL DEL ARTISTA</div>
+                <div class="ytm-artist-name">${esc(d.name)}</div>
+                <div class="ytm-artist-sub">${esc(d.subtitle || `${aTracks.length} canciones disponibles`)}</div>
+                ${d.description ? `<div class="ytm-artist-desc">${esc(d.description)}</div>` : ""}
+              </div>
+              <div class="ytm-artist-actions">
+                ${aTracks.length ? `
+                  <button class="subtab-pill active" data-action="play-ytm-artist">▶ Reproducir todo</button>
+                  <button class="subtab-pill" data-action="shuffle-ytm-artist">🔀 Aleatorio</button>
+                ` : ""}
+                <button class="subtab-pill" data-action="close-ytm-artist">${backText}</button>
+              </div>
+            </div>
+          </div>
+          <div class="section-head">
+            <div>
+              <div class="section-title">Canciones de ${esc(d.name)}</div>
+              <div class="section-sub">${aTracks.length} pistas disponibles</div>
+            </div>
+          </div>
+          <div class="list-rows" style="margin-bottom:24px">
+            ${aTracks.length ? aTracks.map((t, i) => renderTrackRow(t, i, "artist")).join("") : `<div style="padding:32px;text-align:center;color:var(--muted)">No se encontraron canciones para este artista.</div>`}
+          </div>
+          ${aAlbums.length ? renderShelfSection({ title: "Álbumes", subtitle: d.name, items: aAlbums }, 410) : ""}
+          ${aSingles.length ? renderShelfSection({ title: "Sencillos y EP", subtitle: d.name, items: aSingles }, 411) : ""}
+        `;
+      }
+
       const q = (state.searchQuery || "").trim();
       if (q) {
-        const sr = state.ytmSearch || { loading: false, error: "", tracks: [], collections: [] };
+        const sr = state.ytmSearch || { loading: false, error: "", tracks: [], collections: [], artists: [] };
         const tracks = sr.tracks || [];
         const collections = sr.collections || [];
-        if (sr.loading && !tracks.length && !collections.length) {
+        const artists = sr.artists || [];
+        if (sr.loading && !tracks.length && !collections.length && !artists.length) {
           return `
             <div class="section-head"><div class="section-title">Buscando en YT Music "${esc(q)}"...</div></div>
-            <div style="padding:46px;text-align:center;color:var(--muted)"><div class="spinner-ring" style="margin:0 auto 14px"></div><div>Buscando canciones, álbumes y listas...</div></div>`;
+            <div style="padding:46px;text-align:center;color:var(--muted)"><div class="spinner-ring" style="margin:0 auto 14px"></div><div>Buscando canciones, artistas y álbumes...</div></div>`;
         }
-        if (sr.error && !tracks.length && !collections.length) {
+        if (sr.error && !tracks.length && !collections.length && !artists.length) {
           return `
             <div class="section-head"><div class="section-title">Resultados en YT Music</div></div>
             <div style="padding:40px;text-align:center;color:var(--muted)">
@@ -607,7 +805,12 @@
             <div class="section-title">Resultados en YT Music para "${esc(q)}"</div>
             <button class="subtab-pill" data-action="clear-search">Limpiar</button>
           </div>
-          ${collections.length ? renderShelfSection({ title: "Álbumes y playlists", subtitle: "", items: collections.slice(0, 12) }, 99) : ""}
+          ${artists.length ? `
+            <div class="section-head" style="margin-bottom:10px"><div><div class="section-title" style="font-size:15.5px">Artistas</div></div></div>
+            <div class="channels-strip">${artists.slice(0, 8).map(renderArtistStripCard).join("")}</div>
+          ` : ""}
+          ${collections.length ? renderShelfSection({ title: "Álbumes y playlists", subtitle: "", items: collections.slice(0, 14) }, 99) : ""}
+          <div class="section-head" style="margin-bottom:10px"><div><div class="section-title" style="font-size:15.5px">Canciones (${tracks.length})</div></div></div>
           <div class="list-rows">
             ${tracks.length ? tracks.map((t, idx) => renderTrackRow(t, idx)).join("") : `<div style="padding:36px;text-align:center;color:var(--muted)">No se encontraron canciones para "${esc(q)}".</div>`}
           </div>`;
@@ -671,6 +874,9 @@
         const track = state.playingMusic;
         const queue = Array.isArray(state.musicQueue) ? state.musicQueue : [];
         const saved = state.myMusic && state.myMusic.has(track.id);
+        const rightTab = state.ytmRightTab === "lyrics" ? "lyrics" : "queue";
+        const lyr = state.ytmLyrics || { videoId: "", loading: false, error: "", synced: false, lines: [], plain: "", source: "", activeIdx: -1 };
+        const lyrForCurrent = lyr.videoId === track.id;
         const bigImg = track.thumbUrl
           ? `<img class="music-art-img" src="${esc(track.thumbUrl)}" alt="" onerror="this.remove()" />`
           : "";
@@ -683,6 +889,91 @@
               : "Radio infinita";
         const coverEnter = Boolean(animate || state.musicCoverAnimateOnce);
         const queueAnim = Boolean(animate || state.musicQueueAnimateOnce);
+        const canArtist = Boolean(track.author && track.author.toLowerCase() !== "youtube music");
+
+        let rightBodyHtml = "";
+        let rightSubText = "";
+        if (rightTab === "lyrics") {
+          rightSubText = (!lyrForCurrent || lyr.loading)
+            ? "Buscando letra de la canción..."
+            : lyr.synced
+              ? `${lyr.source || "Letra sincronizada"} · Toca un verso para saltar`
+              : (lyr.source || "Letra de la canción");
+          if (!lyrForCurrent || lyr.loading) {
+            rightBodyHtml = `
+              <div class="music-lyrics-empty">
+                <div class="spinner-ring" style="margin:0 auto 12px"></div>
+                <div>Cargando letra de "${esc(track.title)}"...</div>
+              </div>`;
+          } else if (lyr.error) {
+            rightBodyHtml = `
+              <div class="music-lyrics-empty">
+                <div style="margin-bottom:10px">${esc(lyr.error)}</div>
+                <button type="button" class="subtab-pill active" data-action="reload-ytm-lyrics">Reintentar letra</button>
+              </div>`;
+          } else if (lyr.synced && Array.isArray(lyr.lines) && lyr.lines.length) {
+            const actIdx = Number.isInteger(lyr.activeIdx) ? lyr.activeIdx : -1;
+            rightBodyHtml = `
+              <div class="music-lyrics-scroll" id="ytm-lyrics-scroll">
+                ${lyr.lines
+                  .map((ln, idx) => {
+                    const cls = idx === actIdx ? "active" : (actIdx > idx ? "past" : "");
+                    return `<button type="button" class="ytm-lyric-line synced ${cls}" data-lyric-idx="${idx}" data-lyric-ms="${Number(ln.start_ms || 0)}">${esc(ln.text)}</button>`;
+                  })
+                  .join("")}
+                ${lyr.source ? `<div class="ytm-lyrics-source">${esc(lyr.source)}</div>` : ""}
+              </div>`;
+          } else if (lyr.plain) {
+            rightBodyHtml = `
+              <div class="music-lyrics-scroll" id="ytm-lyrics-scroll">
+                <div class="ytm-lyrics-plain">${esc(lyr.plain)}</div>
+                ${lyr.source ? `<div class="ytm-lyrics-source">${esc(lyr.source)}</div>` : ""}
+              </div>`;
+          } else {
+            rightBodyHtml = `
+              <div class="music-lyrics-empty">
+                <div style="font-weight:600;color:var(--text);margin-bottom:4px">Letra no disponible</div>
+                <div style="margin-bottom:12px">No encontramos letra registrada para esta pista.</div>
+                <button type="button" class="subtab-pill" data-action="reload-ytm-lyrics">↻ Buscar de nuevo</button>
+              </div>`;
+          }
+        } else {
+          rightSubText = state.ytmRadioLoading
+            ? "Generando radio infinita..."
+            : `Reproduciendo desde YouTube Music · ${queue.length} canciones`;
+          rightBodyHtml = `
+            <div class="music-queue-scroll">
+              ${queue.length
+                ? queue
+                  .map((item, idx) => {
+                    const active = item.id === track.id;
+                    const isSaved = state.myMusic && state.myMusic.has(item.id);
+                    const qImg = item.thumbUrl
+                      ? `<img class="music-art-img" src="${esc(item.thumbUrl)}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />`
+                      : "";
+                    const eqHtml = active
+                      ? `<span class="eq-overlay ${state.musicPaused ? "paused" : ""}" aria-hidden="true"><span class="eq-bars"><i></i><i></i><i></i><i></i></span></span>`
+                      : "";
+                    const qCanArtist = item.author && item.author.toLowerCase() !== "youtube music";
+                    return `
+                      <div class="queue-row ${active ? "playing" : ""} ${cardAnimClass(queueAnim)}" ${delayStyle(Math.min(540, idx * 45), queueAnim)} data-open-id="${esc(item.id)}" data-open-kind="music" data-open-from="queue">
+                        <div class="track-art-sm" style="width:36px;height:36px;background:${esc(item.bg || "#1E222E")}">${qImg}${SP.platformIconSvg("ytmusic", "rgba(255,255,255,0.45)", 16)}${eqHtml}</div>
+                        <div style="min-width:0">
+                          <div class="track-row-title">${esc(item.title)}</div>
+                          <div class="track-row-sub">${qCanArtist ? `<span class="ytm-inline-artist" data-open-ytm-artist="${esc(item.artistId || "")}" data-ytm-artist-name="${esc(item.author)}" data-ytm-artist-vid="${esc(item.id)}" title="Ver perfil de ${esc(item.author)}">${esc(item.author)}</span>` : esc(item.author)}</div>
+                        </div>
+                        <div class="queue-row-actions">
+                          <span>${esc(item.dur || "—")}</span>
+                          <button class="card-fav-btn ${isSaved ? "fav" : ""}" data-save-music="${esc(item.id)}" title="${isSaved ? "Quitar de favoritos" : "Agregar a favoritos"}">${isSaved ? "♥" : "♡"}</button>
+                          <button class="card-fav-btn" data-remove-queue="${esc(item.id)}" title="Quitar de la cola">×</button>
+                        </div>
+                      </div>`;
+                  })
+                  .join("")
+                : `<div style="padding:24px;text-align:center;color:var(--muted)">Sin canciones siguientes en la cola.</div>`}
+            </div>`;
+        }
+
         return `
           <div class="player-shell ${animate ? "music-anim" : ""}">
             <div style="height:44px;padding:0 18px;display:flex;align-items:center;justify-content:space-between;flex-shrink:0">
@@ -702,48 +993,30 @@
                     ${SP.platformIconSvg("ytmusic", "rgba(255,255,255,0.45)", 96)}
                   </div>
                   <div style="font-size:21px;font-weight:700;margin-top:20px;text-align:center;max-width:560px">${esc(track.title)}</div>
-                  <div style="font-size:13px;color:var(--muted);margin-top:4px;text-align:center">${esc([track.author, track.album].filter(Boolean).join(" · "))}</div>
+                  <div style="font-size:13px;color:var(--muted);margin-top:5px;text-align:center;display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap">
+                    ${canArtist
+                      ? `<button type="button" class="ytm-artist-pill-link" data-open-ytm-artist="${esc(track.artistId || "")}" data-ytm-artist-name="${esc(track.author)}" data-ytm-artist-vid="${esc(track.id)}" title="Ver perfil y canciones de ${esc(track.author)}">${esc(track.author)} ↗</button>`
+                      : `<span>${esc(track.author)}</span>`}
+                    ${track.album ? `<span>· ${esc(track.album)}</span>` : ""}
+                  </div>
                   ${state.musicError ? `<div style="font-size:12px;color:#FF6B81;margin-top:8px;text-align:center">${esc(state.musicError)} <button class="subtab-pill" style="margin-left:8px" data-open-id="${esc(track.id)}" data-open-kind="music" data-open-from="queue">Reintentar</button></div>` : ""}
-                  <div style="display:flex;gap:10px;margin-top:16px;align-items:center">
+                  <div style="display:flex;gap:8px;margin-top:16px;align-items:center;flex-wrap:wrap;justify-content:center">
                     <button class="subtab-pill" data-action="prev-music" title="Anterior">⏮</button>
                     <button class="subtab-pill active" data-action="toggle-music-play" title="Pausar / Reanudar">${state.musicPaused ? "▶ Reanudar" : "⏸ Pausar"}</button>
                     <button class="subtab-pill" data-action="next-music" title="Siguiente">⏭</button>
                     <button class="subtab-pill ${saved ? "active" : ""}" data-save-music="${esc(track.id)}">${saved ? "♥ En Mi música" : "♡ Mi música"}</button>
+                    ${canArtist ? `<button class="subtab-pill" data-open-ytm-artist="${esc(track.artistId || "")}" data-ytm-artist-name="${esc(track.author)}" data-ytm-artist-vid="${esc(track.id)}" title="Ver todas las canciones de ${esc(track.author)}">👤 Artista</button>` : ""}
+                    <button class="subtab-pill ${rightTab === "lyrics" ? "active" : ""}" data-action="toggle-ytm-lyrics" title="Mostrar u ocultar letra de la canción">🎤 Letras</button>
                   </div>
                 </div>
               </div>
               <div class="music-queue-panel">
-                <div class="music-queue-head">A CONTINUACIÓN</div>
-                <div class="music-queue-sub">${state.ytmRadioLoading ? "Generando radio infinita..." : `Reproduciendo desde YouTube Music · ${queue.length} canciones`}</div>
-                <div class="music-queue-scroll">
-                  ${queue.length
-                    ? queue
-                      .map((item, idx) => {
-                        const active = item.id === track.id;
-                        const isSaved = state.myMusic && state.myMusic.has(item.id);
-                        const qImg = item.thumbUrl
-                          ? `<img class="music-art-img" src="${esc(item.thumbUrl)}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />`
-                          : "";
-                        const eqHtml = active
-                          ? `<span class="eq-overlay ${state.musicPaused ? "paused" : ""}" aria-hidden="true"><span class="eq-bars"><i></i><i></i><i></i><i></i></span></span>`
-                          : "";
-                        return `
-                          <div class="queue-row ${active ? "playing" : ""} ${cardAnimClass(queueAnim)}" ${delayStyle(Math.min(540, idx * 45), queueAnim)} data-open-id="${esc(item.id)}" data-open-kind="music" data-open-from="queue">
-                            <div class="track-art-sm" style="width:36px;height:36px;background:${esc(item.bg || "#1E222E")}">${qImg}${SP.platformIconSvg("ytmusic", "rgba(255,255,255,0.45)", 16)}${eqHtml}</div>
-                            <div style="min-width:0">
-                              <div class="track-row-title">${esc(item.title)}</div>
-                              <div class="track-row-sub">${esc(item.author)}</div>
-                            </div>
-                            <div class="queue-row-actions">
-                              <span>${esc(item.dur || "—")}</span>
-                              <button class="card-fav-btn ${isSaved ? "fav" : ""}" data-save-music="${esc(item.id)}" title="${isSaved ? "Quitar de favoritos" : "Agregar a favoritos"}">${isSaved ? "♥" : "♡"}</button>
-                              <button class="card-fav-btn" data-remove-queue="${esc(item.id)}" title="Quitar de la cola">×</button>
-                            </div>
-                          </div>`;
-                      })
-                      .join("")
-                    : `<div style="padding:24px;text-align:center;color:var(--muted)">Sin canciones siguientes en la cola.</div>`}
+                <div class="music-panel-tabs" role="tablist" aria-label="Panel lateral de música">
+                  <button type="button" role="tab" class="music-panel-tab" aria-selected="${rightTab === "queue" ? "true" : "false"}" data-ytm-rtab="queue">A continuación (${queue.length})</button>
+                  <button type="button" role="tab" class="music-panel-tab" aria-selected="${rightTab === "lyrics" ? "true" : "false"}" data-ytm-rtab="lyrics">🎤 Letras</button>
                 </div>
+                <div class="music-queue-sub">${esc(rightSubText)}</div>
+                ${rightBodyHtml}
               </div>
             </div>
           </div>`;
@@ -765,6 +1038,17 @@
       const durTimeStr = state.ytDurSec > 0 ? formatSec(state.ytDurSec) : (v.dur || "0:00");
       const seekVal = state.ytDurSec > 0 ? Math.min(1000, Math.round((state.ytCurTime / state.ytDurSec) * 1000)) : 0;
       const seekPctCss = `${(seekVal / 10).toFixed(1)}%`;
+      const nowUnixSec = Date.now() / 1000;
+      const liveStartUnix = Number(state.liveStartedAtUnix || 0);
+      const liveBehindSec = Math.max(0, Number(state.liveBehindSec || 0));
+      const liveAtEdge = Boolean(state.liveAtEdge !== false && liveBehindSec <= 10);
+      const liveElapsedSec = liveStartUnix > 0
+        ? Math.max(0, Math.floor(nowUnixSec - liveStartUnix - (liveAtEdge ? 0 : liveBehindSec)))
+        : Math.max(0, Math.floor(Number(state.ytCurTime || 0)));
+      const liveCurStr = formatSec(liveElapsedSec);
+      const livePctVal = Number.isFinite(state.liveSeekPct) ? Math.max(0, Math.min(1000, Math.round(state.liveSeekPct))) : 1000;
+      const livePctCss = `${(livePctVal / 10).toFixed(1)}%`;
+      const liveRightLabel = liveAtEdge ? "EN VIVO" : `-${formatSec(liveBehindSec)}`;
       const curVol = state.muted ? 0 : state.volume;
       const volPctCss = `${Math.max(0, Math.min(100, curVol))}%`;
       const sideOpen = isStreamLive ? state.liveChatOpen : state.ytInfoOpen;
@@ -817,21 +1101,28 @@
               <div class="video-controls-bar">
                 <div class="fs-capsule-head">
                   <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(v.title)} — <span style="color:var(--muted);font-weight:500">${esc(v.author)}</span></span>
-                  <span id="yt-fs-time" style="color:${isLive ? "var(--svc-color, #FF0033)" : "var(--muted)"};flex-shrink:0">${isLive ? "● EN VIVO" : `${curTimeStr} / ${esc(durTimeStr)}`}</span>
+                  <span id="yt-fs-time" style="color:${isLive ? "var(--svc-color, #FF0033)" : "var(--muted)"};flex-shrink:0">${isLive ? (liveAtEdge ? `● EN VIVO · ${liveCurStr}` : `● -${formatSec(liveBehindSec)} · ${liveCurStr}`) : `${curTimeStr} / ${esc(durTimeStr)}`}</span>
                 </div>
-                ${!isLive
-          ? `<div class="vbar-seek-row">
+                ${isLive
+          ? `<div class="vbar-seek-row is-live">
+               <span class="vbar-seek-time cur" id="yt-cur-time" title="Tiempo transcurrido del directo">${liveCurStr}</span>
+               <input class="seek-slider live-seek-slider" type="range" min="0" max="1000" value="${livePctVal}" style="--range-pct:${livePctCss}" data-seek="video" aria-label="Barra de tiempo del directo" />
+               <button type="button" class="vbar-live-time-btn ${liveAtEdge ? "at-edge" : "is-behind"}" id="yt-dur-time" data-action="seek-live-edge" title="${liveAtEdge ? "Reproduciendo en vivo" : "Volver al punto en vivo"}">${esc(liveRightLabel)}</button>
+             </div>`
+          : `<div class="vbar-seek-row">
                <span class="vbar-seek-time cur" id="yt-cur-time">${curTimeStr}</span>
-               <input class="seek-slider" type="range" min="0" max="1000" value="${seekVal}" style="--range-pct:${seekPctCss}" data-seek="video" />
+               <input class="seek-slider" type="range" min="0" max="1000" value="${seekVal}" style="--range-pct:${seekPctCss}" data-seek="video" aria-label="Barra de progreso del video" />
                <span class="vbar-seek-time" id="yt-dur-time">${esc(durTimeStr)}</span>
              </div>`
-          : ""
         }
                 <div class="fs-row-main">
                   <div class="vbar-left">
                     <button class="subtab-pill vbar-back-btn" data-action="toggle-theater" title="Volver [T]">← Volver</button>
                     <div class="vbar-title" title="${esc(v.title)}">${esc(v.title)}</div>
                     <button class="vbar-author vbar-author-btn" data-open-channel-login="${esc(v.channelId || v.login || v.author)}" data-channel-name="${esc(v.author)}" title="Ver canal de ${esc(v.author)}">· ${esc(v.author)}</button>
+                    ${state.playerKind === "kick" && v.meta && !["kick", "offline", "desconectado"].includes(String(v.meta).trim().toLowerCase())
+          ? `<button type="button" class="kick-player-cat-pill" data-kick-cat="${esc(v.gameSlug || "")}" data-kick-cat-name="${esc(v.meta)}" title="Ver más transmisiones en ${esc(v.meta)}">${esc(v.meta)}</button>`
+          : ""}
                     ${isStreamLive
           ? `<button class="card-fav-btn ${streamFav ? "fav" : ""}" data-fav-id="${esc(v.login || v.id)}" data-fav-kind="${state.playerKind}" title="Favorito">${streamFav ? "★" : "☆"}</button>`
           : (v.channelId && String(v.channelId).startsWith("UC")
@@ -844,7 +1135,7 @@
                   <div class="vbar-center">
                     <button class="bar-play-btn" id="video-play-btn" data-action="toggle-video-play">${playPauseSvg(state.paused)}</button>
                     ${isLive
-          ? `<button class="live-edge-pill ${esc(isYt ? "youtube" : state.playerKind)}" data-action="seek-live-edge" title="Sincronizar con el directo"><span class="live-dot"></span> EN VIVO · ⟲</button>`
+          ? `<button class="live-edge-pill ${esc(isYt ? "youtube" : state.playerKind)} ${liveAtEdge ? "" : "is-behind"}" id="live-edge-pill-btn" data-action="seek-live-edge" title="Sincronizar con el punto en vivo"><span class="live-dot"></span> <span id="live-edge-pill-txt">${liveAtEdge ? "EN VIVO · ⟲" : `Ir a EN VIVO (-${formatSec(liveBehindSec)})`}</span></button>`
           : ""}
                   </div>
                   <div class="vbar-right">
@@ -1241,6 +1532,196 @@
                   </article>`;
           })
           .join("")}
+          </div>
+        </div>`;
+    },
+
+    renderTickets(state) {
+      const tk = state.tickets || { items: [], filePath: "TICKETS.md", filter: "pending", search: "", editingId: "", draft: {}, copiedPrompt: false, loading: false, error: "" };
+      const allItems = Array.isArray(tk.items) ? tk.items : [];
+      const pendingCount = allItems.filter((x) => x.status !== "resolved").length;
+      const resolvedCount = allItems.filter((x) => x.status === "resolved").length;
+      const curFilter = tk.filter || "pending";
+      const q = String(tk.search || "").trim().toLowerCase();
+      const filtered = allItems.filter((item) => {
+        if (curFilter === "pending" && item.status === "resolved") return false;
+        if (curFilter === "resolved" && item.status !== "resolved") return false;
+        if (!q) return true;
+        return (
+          String(item.title || "").toLowerCase().includes(q) ||
+          String(item.description || "").toLowerCase().includes(q) ||
+          String(item.platform || "").toLowerCase().includes(q) ||
+          String(item.id || "").toLowerCase().includes(q)
+        );
+      });
+
+      const draft = tk.draft || {};
+      const isEditing = Boolean(tk.editingId);
+      const selPlat = draft.platform || "General";
+      const selKind = draft.kind || "bug";
+      const selPrio = draft.priority || "normal";
+      const platOptions = ["General", "YouTube", "YT Music", "Kick", "Twitch", "Discord", "Gemini", "Web", "WatchParty"];
+      const kindMap = {
+        bug: { label: "🐛 Fallo / Arreglar", cls: "is-bug" },
+        feature: { label: "✨ Mejora / Agregar", cls: "is-feature" },
+        optimization: { label: "⚡ Optimización", cls: "is-opt" },
+      };
+      const prioMap = {
+        high: { label: "Alta", cls: "prio-high" },
+        normal: { label: "Normal", cls: "prio-normal" },
+        low: { label: "Baja", cls: "prio-low" },
+      };
+
+      return `
+        <div class="tickets-wrap">
+          <div class="tickets-banner">
+            <div class="tickets-banner-info">
+              <div class="tickets-banner-title">📋 Tickets de Equipo · Sincronizados por GitHub</div>
+              <div class="tickets-banner-sub">Se sincroniza en la rama <code>tickets</code> de GitHub y en <code>${esc(tk.filePath || "SwiftPlay-v2/TICKETS.md")}</code>. Cuando abras Antigravity, solo dile: <b>"lee el apartado de tickets"</b>.</div>
+              <div class="tickets-sync-line ${tk.remoteSynced ? "is-ok" : ""}">
+                <span>${tk.loading ? "⏳ Sincronizando con GitHub..." : (tk.remoteSynced ? "☁️" : "💾")} ${esc(tk.remoteStatus || "Listo")}</span>
+                ${tk.authorName ? `<span class="tk-author-self">Tu usuario: <b>${esc(tk.authorName)}</b></span>` : ""}
+              </div>
+            </div>
+            <div class="tickets-banner-actions">
+              <button type="button" class="subtab-pill active" data-action="tickets-copy-prompt" title="Copiar instrucción lista para pegar en Antigravity">${tk.copiedPrompt ? "✓ Instrucción copiada" : "📋 Copiar instrucción"}</button>
+              <button type="button" class="subtab-pill ${tk.loading ? "" : "active"}" data-action="tickets-reload" ${tk.loading ? "disabled" : ""} title="Traer tickets del equipo y subir los tuyos a GitHub">${tk.loading ? "⏳ Sincronizando..." : "↻ Sincronizar con GitHub"}</button>
+              ${resolvedCount > 0 ? `<button type="button" class="subtab-pill" data-action="tickets-clear-resolved" title="Eliminar tickets ya resueltos">🧹 Limpiar resueltos (${resolvedCount})</button>` : ""}
+            </div>
+          </div>
+
+          ${tk.error ? `<div class="tickets-error-msg" role="alert">${esc(tk.error)}</div>` : ""}
+
+          <div class="tickets-grid">
+            <section class="tickets-form-card">
+              <h2 class="tickets-card-heading" id="tickets-form-heading">${isEditing ? `✎ Editando #${esc(tk.editingId)}` : "+ Nuevo ticket o nota"}</h2>
+              <form id="tickets-form" action="#tickets" method="POST" aria-labelledby="tickets-form-heading">
+                <div class="tk-field">
+                  <label for="tk-title-input">Título o resumen corto <span aria-hidden="true">*</span></label>
+                  <input
+                    type="text"
+                    id="tk-title-input"
+                    name="title"
+                    class="tk-input"
+                    required
+                    maxlength="140"
+                    value="${esc(draft.title || "")}"
+                    placeholder="Ej: Al cambiar calidad en Kick parpadea el audio"
+                    autocomplete="off"
+                  />
+                </div>
+
+                <div class="tk-row-2">
+                  <div class="tk-field">
+                    <label for="tk-plat-select">Apartado / Plataforma</label>
+                    <select id="tk-plat-select" name="platform" class="tk-select">
+                      ${platOptions.map((p) => `<option value="${esc(p)}" ${selPlat === p ? "selected" : ""}>${esc(p)}</option>`).join("")}
+                    </select>
+                  </div>
+                  <div class="tk-field">
+                    <label for="tk-prio-select">Prioridad</label>
+                    <select id="tk-prio-select" name="priority" class="tk-select">
+                      <option value="high" ${selPrio === "high" ? "selected" : ""}>🔴 Alta</option>
+                      <option value="normal" ${selPrio === "normal" ? "selected" : ""}>🟡 Normal</option>
+                      <option value="low" ${selPrio === "low" ? "selected" : ""}>🟢 Baja</option>
+                    </select>
+                  </div>
+                </div>
+
+                <fieldset class="tk-fieldset">
+                  <legend>Tipo de ticket</legend>
+                  <div class="tk-radio-row">
+                    <label class="tk-radio-pill ${selKind === "bug" ? "selected" : ""}" for="tk-kind-bug">
+                      <input type="radio" id="tk-kind-bug" name="kind" value="bug" ${selKind === "bug" ? "checked" : ""} />
+                      <span>🐛 Fallo / Arreglar</span>
+                    </label>
+                    <label class="tk-radio-pill ${selKind === "feature" ? "selected" : ""}" for="tk-kind-feature">
+                      <input type="radio" id="tk-kind-feature" name="kind" value="feature" ${selKind === "feature" ? "checked" : ""} />
+                      <span>✨ Agregar / Mejora</span>
+                    </label>
+                    <label class="tk-radio-pill ${selKind === "optimization" ? "selected" : ""}" for="tk-kind-opt">
+                      <input type="radio" id="tk-kind-opt" name="kind" value="optimization" ${selKind === "optimization" ? "checked" : ""} />
+                      <span>⚡ Optimización</span>
+                    </label>
+                  </div>
+                </fieldset>
+
+                <div class="tk-field">
+                  <label for="tk-desc-input">Qué falló o qué quieres que haga Antigravity</label>
+                  <textarea
+                    id="tk-desc-input"
+                    name="description"
+                    class="tk-textarea"
+                    rows="5"
+                    maxlength="2400"
+                    placeholder="Explica con tus palabras qué pasó, cuándo ocurre o cómo te gustaría que funcione..."
+                  >${esc(draft.description || "")}</textarea>
+                </div>
+
+                <div class="tk-form-btns">
+                  <button type="submit" class="subtab-pill active tk-submit-btn">${isEditing ? "💾 Guardar cambios" : "+ Guardar ticket"}</button>
+                  ${isEditing ? `<button type="button" class="subtab-pill" data-action="tickets-cancel-edit">Cancelar</button>` : ""}
+                </div>
+              </form>
+            </section>
+
+            <section class="tickets-list-card">
+              <div class="tickets-list-toolbar">
+                <div class="tickets-tabs" role="tablist" aria-label="Filtrar tickets por estado">
+                  <button type="button" role="tab" class="tickets-tab" aria-selected="${curFilter === "pending" ? "true" : "false"}" data-ticket-filter="pending">Pendientes (${pendingCount})</button>
+                  <button type="button" role="tab" class="tickets-tab" aria-selected="${curFilter === "resolved" ? "true" : "false"}" data-ticket-filter="resolved">Resueltos (${resolvedCount})</button>
+                  <button type="button" role="tab" class="tickets-tab" aria-selected="${curFilter === "all" ? "true" : "false"}" data-ticket-filter="all">Todos (${allItems.length})</button>
+                </div>
+                <search class="tickets-search-box">
+                  <label for="tk-filter-search" class="visually-hidden">Filtrar tickets</label>
+                  <input
+                    type="search"
+                    id="tk-filter-search"
+                    name="q"
+                    class="tk-search-input"
+                    value="${esc(tk.search || "")}"
+                    placeholder="Filtrar tickets..."
+                    autocomplete="off"
+                    autocorrect="off"
+                    spellcheck="false"
+                  />
+                </search>
+              </div>
+
+              <div class="tickets-items-scroll" role="status" aria-live="polite">
+                ${filtered.length
+                  ? filtered.map((t) => {
+                      const isRes = t.status === "resolved";
+                      const kInfo = kindMap[t.kind] || kindMap.bug;
+                      const pInfo = prioMap[t.priority] || prioMap.normal;
+                      return `
+                        <article class="ticket-item-card ${isRes ? "is-resolved" : ""}">
+                          <div class="ticket-item-top">
+                            <div class="ticket-badges">
+                              <span class="tk-id-badge">#${esc(t.id)}</span>
+                              ${t.author ? `<span class="tk-author-badge" title="Creado por ${esc(t.author)}">👤 ${esc(t.author)}</span>` : ""}
+                              <span class="tk-plat-badge">${esc(t.platform || "General")}</span>
+                              <span class="tk-kind-badge ${kInfo.cls}">${kInfo.label}</span>
+                              <span class="tk-prio-badge ${pInfo.cls}">Prioridad: ${pInfo.label}</span>
+                            </div>
+                            <span class="tk-date-txt">${esc(isRes && t.resolved_at ? `Resuelto · ${t.resolved_at}` : (t.created_at || ""))}</span>
+                          </div>
+                          <div class="ticket-item-title">${esc(t.title)}</div>
+                          ${t.description ? `<div class="ticket-item-desc">${esc(t.description)}</div>` : ""}
+                          <div class="ticket-item-actions">
+                            <button type="button" class="subtab-pill ${isRes ? "" : "active"}" data-ticket-toggle="${esc(t.id)}">${isRes ? "↺ Reabrir como pendiente" : "✓ Marcar resuelto"}</button>
+                            <button type="button" class="subtab-pill" data-ticket-edit="${esc(t.id)}">✎ Editar</button>
+                            <button type="button" class="subtab-pill tk-del-btn" data-ticket-delete="${esc(t.id)}" title="Eliminar ticket">🗑 Eliminar</button>
+                          </div>
+                        </article>`;
+                    }).join("")
+                  : `<div class="tickets-empty-state">
+                       <div style="font-size:26px;margin-bottom:6px">${curFilter === "resolved" ? "✅" : "📋"}</div>
+                       <div style="font-size:14px;font-weight:700;color:var(--text)">${curFilter === "resolved" ? "Aún no hay tickets resueltos" : q ? "Ningún ticket coincide con tu búsqueda" : "No tienes tickets pendientes"}</div>
+                       <div style="font-size:12.5px;color:var(--muted);max-width:390px;margin:4px auto 0">Anota a la izquierda cualquier fallo o mejora mientras usas SwiftPlay; quedará guardado en <code>TICKETS.md</code> para que Antigravity lo lea directamente.</div>
+                     </div>`}
+              </div>
+            </section>
           </div>
         </div>`;
     },

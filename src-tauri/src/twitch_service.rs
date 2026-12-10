@@ -1,6 +1,6 @@
 use crate::hls_proxy::{
-    ensure_proxy_started, make_proxy_m3u8_url, parse_hls_master, pick_variant, shared_http,
-    LiveChannelItem, ResolvedLiveStream, SearchResponse, StreamVariant,
+    ensure_proxy_started, make_proxy_m3u8_url, parse_hls_master, parse_utc_timestamp_unix,
+    pick_variant, shared_http, LiveChannelItem, ResolvedLiveStream, SearchResponse, StreamVariant,
 };
 use serde_json::{json, Value};
 
@@ -77,6 +77,10 @@ fn node_to_item(node: &Value) -> Option<LiveChannelItem> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let started_at_unix = node
+        .get("createdAt")
+        .and_then(|v| v.as_str())
+        .and_then(parse_utc_timestamp_unix);
 
     Some(LiveChannelItem {
         id: login.clone(),
@@ -89,6 +93,7 @@ fn node_to_item(node: &Value) -> Option<LiveChannelItem> {
         },
         author,
         game,
+        game_slug: String::new(),
         viewers,
         is_live: true,
         thumb_url: format_thumb(thumb_raw, &login),
@@ -98,6 +103,7 @@ fn node_to_item(node: &Value) -> Option<LiveChannelItem> {
         bio: String::new(),
         chatroom_id: None,
         playback_url: None,
+        started_at_unix,
     })
 }
 
@@ -136,6 +142,10 @@ fn user_to_item(u: &Value) -> Option<LiveChannelItem> {
             .get("previewImageURL")
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        let started_at_unix = st
+            .get("createdAt")
+            .and_then(|v| v.as_str())
+            .and_then(parse_utc_timestamp_unix);
         return Some(LiveChannelItem {
             id: login.clone(),
             platform: "twitch".to_string(),
@@ -147,6 +157,7 @@ fn user_to_item(u: &Value) -> Option<LiveChannelItem> {
             },
             author,
             game,
+            game_slug: String::new(),
             viewers,
             is_live: true,
             thumb_url: format_thumb(thumb_raw, &login),
@@ -156,6 +167,7 @@ fn user_to_item(u: &Value) -> Option<LiveChannelItem> {
             bio: String::new(),
             chatroom_id: None,
             playback_url: None,
+            started_at_unix,
         });
     }
 
@@ -166,6 +178,7 @@ fn user_to_item(u: &Value) -> Option<LiveChannelItem> {
         title: format!("{author} (Desconectado)"),
         author,
         game: "Offline".to_string(),
+        game_slug: String::new(),
         viewers: 0,
         is_live: false,
         thumb_url: String::new(),
@@ -175,6 +188,7 @@ fn user_to_item(u: &Value) -> Option<LiveChannelItem> {
         bio: String::new(),
         chatroom_id: None,
         playback_url: None,
+        started_at_unix: None,
     })
 }
 
@@ -189,6 +203,7 @@ query($logins: [String!]!) {
       id
       title
       viewersCount
+      createdAt
       previewImageURL(width: 440, height: 248)
       game { name displayName }
     }
@@ -216,6 +231,7 @@ pub async fn twitch_get_streams(
             id
             title
             viewersCount
+            createdAt
             previewImageURL(width: 440, height: 248)
             game { name displayName }
             broadcaster { login displayName profileImageURL(width: 70) }
@@ -320,6 +336,7 @@ pub async fn twitch_search_channels(query: String) -> Result<SearchResponse, Str
         return Ok(SearchResponse {
             streams: Vec::new(),
             channels: Vec::new(),
+            categories: Vec::new(),
         });
     }
 
@@ -461,7 +478,11 @@ pub async fn twitch_search_channels(query: String) -> Result<SearchResponse, Str
     streams.truncate(12);
     channels.truncate(12);
 
-    Ok(SearchResponse { streams, channels })
+    Ok(SearchResponse {
+        streams,
+        channels,
+        categories: Vec::new(),
+    })
 }
 
 #[tauri::command]
@@ -611,16 +632,18 @@ pub async fn twitch_resolve_stream(
             .as_ref()
             .map(|m| m.game.clone())
             .unwrap_or_else(|| "Twitch".to_string()),
+        game_slug: String::new(),
         viewers: meta.as_ref().map(|m| m.viewers).unwrap_or(0),
         thumb_url: meta
             .as_ref()
             .map(|m| m.thumb_url.clone())
             .unwrap_or_else(|| format_thumb("", &clean_login)),
-        avatar_url: meta.map(|m| m.avatar_url).unwrap_or_default(),
+        avatar_url: meta.as_ref().map(|m| m.avatar_url.clone()).unwrap_or_default(),
         chatroom_id: None,
         proxy_url,
         selected_label,
         is_audio_only: want_audio,
+        started_at_unix: meta.and_then(|m| m.started_at_unix),
         variants,
     })
 }

@@ -88,9 +88,12 @@
     liveChatOpen: false,
     liveChatStatus: "Solo lectura",
     liveFeeds: {
-      twitch: { key: "", loading: false, error: "", items: [], streams: [], channels: [], reqSeq: 0 },
-      kick: { key: "", loading: false, error: "", items: [], streams: [], channels: [], reqSeq: 0 },
+      twitch: { key: "", loading: false, error: "", items: [], streams: [], channels: [], categories: [], reqSeq: 0 },
+      kick: { key: "", loading: false, error: "", items: [], streams: [], channels: [], categories: [], reqSeq: 0 },
     },
+    kickCategories: { query: "", loading: false, error: "", items: [], reqSeq: 0 },
+    kickCategoryView: null,
+    searchSuggestCats: [],
     ytAccount: { authenticated: false, name: "", handle: "", avatar_url: "", is_premium: false },
     ytAuthBusy: false,
     userMenuOpen: false,
@@ -107,6 +110,10 @@
     ytFavFeed: { loading: false, items: [] },
     ytCurTime: 0,
     ytDurSec: 0,
+    liveStartedAtUnix: 0,
+    liveBehindSec: 0,
+    liveAtEdge: true,
+    liveSeekPct: 1000,
     ytSpeed: 1,
     ytProgressMap: {},
     videoProgress: 0,
@@ -117,10 +124,13 @@
     historyMusic: [],
     musicQueue: [],
     ytmHome: { loading: false, error: "", shelves: [], reqSeq: 0 },
-    ytmSearch: { query: "", loading: false, error: "", tracks: [], collections: [], reqSeq: 0 },
+    ytmSearch: { query: "", loading: false, error: "", tracks: [], collections: [], artists: [], reqSeq: 0 },
     ytmLibrary: { loading: false, error: "", shelves: [], tracks: [], reqSeq: 0 },
     ytmHistory: { loading: false, error: "", shelves: [], tracks: [], reqSeq: 0 },
     ytmPlaylistView: null,
+    ytmArtistView: null,
+    ytmRightTab: "queue",
+    ytmLyrics: { videoId: "", loading: false, error: "", synced: false, lines: [], plain: "", source: "", activeIdx: -1, checked: false, reqSeq: 0 },
     ytmRadioLoading: false,
     alerts: new Set(),
     favorites: { twitch: new Set(), kick: new Set() },
@@ -129,10 +139,37 @@
     searchSuggest: [],
     pipCorner: "br",
     pipWidth: 296,
+    autoMinimizedVideo: null,
+    autoMinimizedMusic: null,
+    activeChatKey: "",
+    cachedChatLog: { key: "", seenIds: new Set(), messages: [] },
     resumeMedia: null,
     lastMedia: null,
     updateReady: false,
     updateSource: "",
+    musicAutoRetryCount: 0,
+    ticketsLastPlat: "General",
+    tickets: {
+      loaded: false,
+      loading: false,
+      error: "",
+      filePath: "SwiftPlay-v2/TICKETS.md",
+      authorName: "",
+      remoteSynced: false,
+      remoteStatus: "Listo · pulsa Sincronizar para traer tickets del equipo",
+      items: [],
+      filter: "pending",
+      search: "",
+      editingId: "",
+      copiedPrompt: false,
+      draft: {
+        title: "",
+        description: "",
+        kind: "bug",
+        platform: "General",
+        priority: "normal",
+      },
+    },
     watchparty: {
       connected: true,
       myCode: "FINZ-4A9K",
@@ -548,7 +585,8 @@
     const vid = String(raw.video_id || raw.videoId || raw.id || "").trim();
     const bid = raw.browse_id || raw.browseId || null;
     const pid = raw.playlist_id || raw.playlistId || null;
-    const kind = vid ? (raw.kind || "song") : "playlist";
+    const aid = raw.artist_id || raw.artistId || (raw.kind === "artist" && bid ? bid : null);
+    const kind = raw.kind === "artist" ? "artist" : (vid ? (raw.kind || "song") : "playlist");
     return {
       id: vid,
       videoId: vid,
@@ -561,6 +599,7 @@
       thumbUrl: String(raw.artwork || raw.thumbUrl || raw.thumb_url || ""),
       playlistId: pid ? String(pid) : null,
       browseId: bid ? String(bid) : null,
+      artistId: aid ? String(aid) : null,
       bg: raw.bg || musicColorFromId(vid || bid || pid || raw.title),
     };
   }
@@ -579,6 +618,7 @@
         artwork: String(t.thumbUrl || ""),
         playlist_id: t.playlistId || null,
         browse_id: t.browseId || null,
+        artist_id: t.artistId || null,
       }));
   }
 
@@ -628,7 +668,7 @@
       const vol = Math.max(0, Math.min(1, Number(state.musicVolume ?? 75) / 100));
       aud.volume = vol;
       aud.muted = Boolean(state.musicMuted);
-      if (state.musicActive && aud.src) {
+      if (state.musicActive && (aud.src || hlsMusicInstance)) {
         if (state.musicPaused) {
           if (!aud.paused) aud.pause();
         } else if (aud.paused && !state.musicLoading) {
@@ -657,11 +697,52 @@
     });
   }
 
+  let musicStallTimer = null;
+
+  async function tryRecoverMusicStream() {
+    if (!state.musicActive || !state.playingMusic || state.musicLoading) return;
+    if (state.musicAutoRetryCount >= 2) {
+      state.musicError = "No se pudo reproducir el audio.";
+      if (state.playerOpen && state.playerKind === "music") renderContent(false);
+      return;
+    }
+    state.musicAutoRetryCount += 1;
+    const resumeSec = Math.max(0, Number(state.musicCurTime || 0));
+    const trackId = state.playingMusic.id;
+    try {
+      const fresh = await tauriInvoke("ytm_resolve_audio", {
+        videoId: trackId,
+        forceRefresh: true,
+      });
+      if (!state.musicActive || !state.playingMusic || state.playingMusic.id !== trackId) return;
+      state.ytmAudioMeta = fresh;
+      state.musicError = "";
+      attachMusicAudio(fresh, resumeSec);
+    } catch (_) {
+      state.musicError = "Error de red al recuperar la pista.";
+      if (state.playerOpen && state.playerKind === "music") renderContent(false);
+    }
+  }
+
   function ensureMusicAudioEvents() {
     if (musicEventsBound) return;
     const aud = document.getElementById("sp-music-audio");
     if (!aud) return;
     musicEventsBound = true;
+
+    const armMusicStallWatchdog = () => {
+      clearTimeout(musicStallTimer);
+      if (!state.musicActive || state.musicPaused || state.musicLoading) return;
+      musicStallTimer = setTimeout(() => {
+        if (!state.musicActive || state.musicPaused || state.musicLoading || aud.ended) return;
+        if (aud.paused || aud.readyState < 3) {
+          if (hlsMusicInstance) {
+            try { hlsMusicInstance.startLoad(); } catch (_) {}
+          }
+          aud.play().catch(() => {});
+        }
+      }, 2200);
+    };
 
     aud.addEventListener("loadedmetadata", () => {
       if (Number.isFinite(aud.duration) && aud.duration > 0) {
@@ -670,11 +751,52 @@
       }
     });
 
+    aud.addEventListener("canplay", () => {
+      clearTimeout(musicStallTimer);
+      if (state.musicActive && !state.musicPaused && aud.paused) {
+        aud.play().catch(() => {});
+      }
+    });
+
+    aud.addEventListener("playing", () => {
+      clearTimeout(musicStallTimer);
+      state.musicAutoRetryCount = 0;
+      if (state.musicError) {
+        state.musicError = "";
+        if (state.playerOpen && state.playerKind === "music") renderContent(false);
+      }
+    });
+
+    aud.addEventListener("waiting", armMusicStallWatchdog);
+    aud.addEventListener("stalled", armMusicStallWatchdog);
+
+    aud.addEventListener("pause", () => {
+      if (!state.musicActive || state.musicLoading || aud.ended || aud.seeking) return;
+      if (!state.musicPaused) {
+        if (aud.readyState < 3) {
+          armMusicStallWatchdog();
+          return;
+        }
+        setTimeout(() => {
+          if (state.musicActive && !state.musicLoading && !aud.ended && aud.paused && !state.musicPaused) {
+            if (aud.readyState < 3) {
+              if (hlsMusicInstance) try { hlsMusicInstance.startLoad(); } catch (_) {}
+              aud.play().catch(() => {});
+            } else {
+              state.musicPaused = true;
+              syncMusicElementState();
+            }
+          }
+        }, 200);
+      }
+    });
+
     aud.addEventListener("timeupdate", () => {
       if (!state.musicActive || !state.playingMusic) return;
       if (Number.isFinite(aud.currentTime)) state.musicCurTime = aud.currentTime;
       if (Number.isFinite(aud.duration) && aud.duration > 0) state.musicDurSec = aud.duration;
       updateMusicProgressDom();
+      syncActiveLyricDom();
       const now = Date.now();
       if (now - lastMusicSeekPctSave > 10000 && state.lastMedia && state.lastMedia.kind === "music") {
         lastMusicSeekPctSave = now;
@@ -683,19 +805,25 @@
       }
     });
 
+    aud.addEventListener("seeked", () => {
+      if (!state.musicActive || !state.playingMusic) return;
+      if (Number.isFinite(aud.currentTime)) state.musicCurTime = aud.currentTime;
+      syncActiveLyricDom(true);
+    });
+
     aud.addEventListener("ended", () => {
+      clearTimeout(musicStallTimer);
       if (!state.musicActive) return;
       stepMusic(1);
     });
 
     aud.addEventListener("error", () => {
-      if (!state.musicActive || state.musicLoading) return;
-      state.musicError = "No se pudo reproducir el audio.";
-      if (state.playerOpen && state.playerKind === "music") renderContent(false);
+      if (!state.musicActive || state.musicLoading || hlsMusicInstance) return;
+      tryRecoverMusicStream();
     });
   }
 
-  function attachMusicAudio(stream) {
+  function attachMusicAudio(stream, startAtSec = 0) {
     ensureMusicAudioEvents();
     destroyMusicAudio(false);
     const aud = document.getElementById("sp-music-audio");
@@ -712,26 +840,40 @@
 
     if (stream.is_hls && window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
-        enableWorker: false,
+        enableWorker: true,
         lowLatencyMode: false,
-        backBufferLength: 4,
-        maxBufferLength: 10,
-        maxMaxBufferLength: 16,
-        maxBufferHole: 0.5,
+        startPosition: startAtSec > 1 ? startAtSec : -1,
+        backBufferLength: 30,
+        maxBufferLength: 180,
+        maxMaxBufferLength: 360,
+        maxBufferHole: 0.8,
         startLevel: -1,
       });
       hlsMusicInstance = hls;
+      let netRetries = 0;
+      let mediaRetries = 0;
       hls.on(window.Hls.Events.MANIFEST_PARSED, tryPlay);
       hls.on(window.Hls.Events.ERROR, (_ev, data) => {
-        if (data && data.fatal) {
-          if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-            hls.startLoad();
-          } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-            hls.recoverMediaError();
-          } else {
-            state.musicError = "Error al reproducir la pista.";
-            if (state.playerOpen && state.playerKind === "music") renderContent(false);
+        if (!data) return;
+        if (!data.fatal) {
+          if (
+            (data.details === "bufferStalledError" || data.details === "bufferSeekOverHole") &&
+            state.musicActive &&
+            !state.musicPaused
+          ) {
+            try { hls.startLoad(); } catch (_) {}
+            aud.play().catch(() => {});
           }
+          return;
+        }
+        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && netRetries < 2) {
+          netRetries += 1;
+          hls.startLoad();
+        } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+          mediaRetries += 1;
+          hls.recoverMediaError();
+        } else {
+          tryRecoverMusicStream();
         }
       });
       hls.loadSource(stream.stream_url);
@@ -739,6 +881,16 @@
       aud.addEventListener("canplay", tryPlay, { once: true });
     } else {
       aud.src = stream.stream_url;
+      if (startAtSec > 1) {
+        aud.addEventListener(
+          "loadedmetadata",
+          () => {
+            try { aud.currentTime = startAtSec; } catch (_) {}
+            tryPlay();
+          },
+          { once: true }
+        );
+      }
       aud.addEventListener("canplay", tryPlay, { once: true });
       tryPlay();
     }
@@ -760,6 +912,7 @@
     pushAll(state.musicQueue);
     if (state.ytmSearch) pushAll(state.ytmSearch.tracks);
     if (state.ytmPlaylistView && state.ytmPlaylistView.data) pushAll(state.ytmPlaylistView.data.tracks);
+    if (state.ytmArtistView && state.ytmArtistView.data) pushAll(state.ytmArtistView.data.tracks);
     for (const s of (state.ytmHome && state.ytmHome.shelves) || []) pushAll(s.items);
     for (const s of (state.ytmLibrary && state.ytmLibrary.shelves) || []) pushAll(s.items);
     for (const s of (state.ytmHistory && state.ytmHistory.shelves) || []) pushAll(s.items);
@@ -852,15 +1005,182 @@
     if (state.platform === "ytmusic" && state.subtab === "Historial" && !state.playerOpen) renderContent(true);
   }
 
+  function computeActiveLyricIndex(lines, curSec) {
+    if (!Array.isArray(lines) || !lines.length) return -1;
+    const ms = Math.max(0, Math.round(Number(curSec || 0) * 1000)) + 160;
+    let lo = 0;
+    let hi = lines.length - 1;
+    let ans = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (Number(lines[mid].start_ms || 0) <= ms) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans;
+  }
+
+  function syncActiveLyricDom(forceScroll = false) {
+    const lyr = state.ytmLyrics;
+    if (!lyr || !lyr.synced || !Array.isArray(lyr.lines) || !lyr.lines.length) return;
+    if (!state.playingMusic || lyr.videoId !== state.playingMusic.id) return;
+    const nextIdx = computeActiveLyricIndex(lyr.lines, state.musicCurTime);
+    if (nextIdx === lyr.activeIdx && !forceScroll) return;
+    lyr.activeIdx = nextIdx;
+    if (!state.playerOpen || state.playerKind !== "music" || state.ytmRightTab !== "lyrics") return;
+    const wrap = document.getElementById("ytm-lyrics-scroll");
+    if (!wrap) return;
+    const nodes = wrap.querySelectorAll(".ytm-lyric-line[data-lyric-idx]");
+    let activeNode = null;
+    nodes.forEach((node) => {
+      const idx = Number(node.dataset.lyricIdx);
+      const isAct = idx === nextIdx;
+      const isPast = nextIdx > idx;
+      node.classList.toggle("active", isAct);
+      node.classList.toggle("past", isPast);
+      if (isAct) activeNode = node;
+    });
+    if (activeNode) {
+      activeNode.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
+
+  async function ensureYtmLyrics(track, force = false) {
+    const t = track || state.playingMusic;
+    if (!t || !t.id) return;
+    const lyr = state.ytmLyrics;
+    if (!force && lyr.videoId === t.id && (lyr.loading || lyr.checked)) {
+      if (lyr.synced) requestAnimationFrame(() => syncActiveLyricDom(true));
+      return;
+    }
+    const seq = ++lyr.reqSeq;
+    lyr.videoId = t.id;
+    lyr.loading = true;
+    lyr.error = "";
+    lyr.synced = false;
+    lyr.lines = [];
+    lyr.plain = "";
+    lyr.source = "";
+    lyr.activeIdx = -1;
+    lyr.checked = false;
+    if (state.playerOpen && state.playerKind === "music" && state.ytmRightTab === "lyrics") {
+      renderContent(false);
+    }
+    try {
+      const res = await tauriInvoke("ytm_get_lyrics", {
+        videoId: t.id,
+        title: t.title || null,
+        artist: t.author || null,
+        durationSec: Math.max(0, Math.round(Number(t.durationSec || state.musicDurSec || 0))) || null,
+      });
+      if (seq !== state.ytmLyrics.reqSeq) return;
+      lyr.loading = false;
+      lyr.checked = true;
+      lyr.synced = Boolean(res && res.synced);
+      lyr.lines = Array.isArray(res && res.lines) ? res.lines : [];
+      lyr.plain = String((res && res.plain) || "");
+      lyr.source = String((res && res.source) || "");
+      lyr.activeIdx = lyr.synced ? computeActiveLyricIndex(lyr.lines, state.musicCurTime) : -1;
+    } catch (err) {
+      if (seq !== state.ytmLyrics.reqSeq) return;
+      lyr.loading = false;
+      lyr.checked = true;
+      lyr.error = String(err || "No se pudo obtener la letra.");
+    }
+    if (state.playerOpen && state.playerKind === "music" && state.ytmRightTab === "lyrics") {
+      renderContent(false);
+      if (lyr.synced && lyr.activeIdx >= 0) {
+        requestAnimationFrame(() => syncActiveLyricDom(true));
+      }
+    }
+  }
+
+  async function openYtmArtist(browseId, artistName, videoId) {
+    const bid = String(browseId || "").trim();
+    const aName = String(artistName || "").trim();
+    const vid = String(videoId || "").trim();
+    if (!bid && !aName && !vid) return;
+    if (state.fullscreen || fsTransitioning) await setFullscreen(false);
+    const cameFromPlayer = Boolean(state.playerOpen && state.playerKind === "music");
+    const prevSeq = (state.ytmArtistView && state.ytmArtistView.reqSeq) || 0;
+    const seq = prevSeq + 1;
+
+    state.platform = "ytmusic";
+    state.autoMinimizedMusic = null;
+    state.playerOpen = false;
+    state.ytmPlaylistView = null;
+    state.ytmArtistView = {
+      loading: true,
+      error: "",
+      browseId: bid,
+      hintName: aName,
+      videoId: vid,
+      fromPlayer: cameFromPlayer,
+      reqSeq: seq,
+      data: null,
+    };
+    renderAll(true);
+
+    try {
+      const res = await tauriInvoke("ytm_get_artist", {
+        browseId: bid || null,
+        artistName: aName || null,
+        videoId: vid || null,
+      });
+      if (!state.ytmArtistView || state.ytmArtistView.reqSeq !== seq) return;
+      const tracks = ((res && res.tracks) || []).map(normalizeYtmItem).filter((x) => x && x.id);
+      const albums = ((res && res.albums) || []).map(normalizeYtmItem).filter(Boolean);
+      const singles = ((res && res.singles) || []).map(normalizeYtmItem).filter(Boolean);
+      const resolvedId = String((res && res.id) || bid || "");
+      if (resolvedId.startsWith("UC") && state.playingMusic && (!state.playingMusic.artistId) && (state.playingMusic.id === vid || state.playingMusic.author === aName)) {
+        state.playingMusic.artistId = resolvedId;
+      }
+      state.ytmArtistView = {
+        ...state.ytmArtistView,
+        loading: false,
+        error: "",
+        browseId: resolvedId || bid,
+        data: {
+          id: resolvedId,
+          name: (res && res.name) || aName || "Artista",
+          subtitle: (res && res.subtitle) || "",
+          description: (res && res.description) || "",
+          avatar: (res && res.avatar) || "",
+          banner: (res && res.banner) || "",
+          tracks,
+          albums,
+          singles,
+        },
+      };
+    } catch (err) {
+      if (!state.ytmArtistView || state.ytmArtistView.reqSeq !== seq) return;
+      state.ytmArtistView = {
+        ...state.ytmArtistView,
+        loading: false,
+        error: String(err || "No se pudo cargar el perfil del artista."),
+      };
+    }
+    if (state.platform === "ytmusic" && !state.playerOpen) renderContent(true);
+  }
+
   async function searchYtm(query) {
     const clean = String(query || "").trim();
     const sr = state.ytmSearch;
+    if (state.platform === "ytmusic" && state.playerOpen && state.playerKind === "music") {
+      state.autoMinimizedMusic = null;
+      state.playerOpen = false;
+    }
+    state.ytmArtistView = null;
     if (!clean) {
       sr.query = "";
       sr.loading = false;
       sr.error = "";
       sr.tracks = [];
       sr.collections = [];
+      sr.artists = [];
       if (state.platform === "ytmusic" && !state.playerOpen) renderContent(false);
       return;
     }
@@ -875,6 +1195,7 @@
       if (seq !== state.ytmSearch.reqSeq) return;
       sr.tracks = ((res && res.tracks) || []).map(normalizeYtmItem).filter(Boolean);
       sr.collections = ((res && res.collections) || []).map(normalizeYtmItem).filter(Boolean);
+      sr.artists = ((res && res.artists) || []).map(normalizeYtmItem).filter(Boolean);
       sr.loading = false;
     } catch (err) {
       if (seq !== state.ytmSearch.reqSeq) return;
@@ -885,6 +1206,10 @@
   }
 
   async function openYtmPlaylist(browseId, playlistId) {
+    state.autoMinimizedMusic = null;
+    if (state.playerOpen && state.playerKind === "music") {
+      state.playerOpen = false;
+    }
     state.ytmPlaylistView = { loading: true, error: "", data: null };
     renderContent(false);
     try {
@@ -932,11 +1257,13 @@
     state.musicPaused = false;
     state.musicLoading = true;
     state.musicError = "";
+    state.musicAutoRetryCount = 0;
     state.ytmAudioMeta = null;
     state.musicCurTime = 0;
     state.musicDurSec = Number(track.durationSec || 0);
     state.musicProgress = 0;
     if (shouldOpenPlayer) {
+      state.autoMinimizedMusic = null;
       state.activeDeck = "music";
       state.playerKind = "music";
       state.playerOpen = true;
@@ -948,6 +1275,9 @@
     }
     state.musicCoverAnimateOnce = true;
     trackLastMedia("music", track, 0);
+    if (state.ytmRightTab === "lyrics") {
+      ensureYtmLyrics(track, false);
+    }
     if (shouldOpenPlayer) {
       renderAll(enteringPlayer);
       if (keepCurrentQueue) {
@@ -1135,11 +1465,13 @@
       title: raw.title || `${raw.author || login} en directo`,
       author: raw.author || login,
       meta: raw.game || (raw.is_live ? "En directo" : "Desconectado"),
+      gameSlug: String(raw.game_slug || raw.gameSlug || "").trim(),
       viewers: raw.viewers || 0,
       live: Boolean(raw.is_live),
       thumbUrl: raw.thumb_url || "",
       avatarUrl: raw.avatar_url || "",
       chatroomId: raw.chatroom_id || null,
+      startedAtUnix: Number(raw.started_at_unix || raw.startedAtUnix || 0),
       bg: raw.platform === "twitch" ? "#241740" : "#0F2416",
     };
   }
@@ -1287,6 +1619,7 @@
     const pipStage = document.getElementById("sp-mini-pip-stage");
     if (pipStage) pipStage.innerHTML = "";
     if (stopBackend) {
+      state.activeChatKey = "";
       tauriInvoke("hls_proxy_stop").catch(() => {});
       tauriInvoke("close_live_chat").catch(() => {});
     }
@@ -1301,7 +1634,86 @@
     return h > 0 ? `${h}:${pad(m)}:${pad(rem)}` : `${m}:${pad(rem)}`;
   }
 
+  function isCurrentVideoLive() {
+    if (!state.playingVideo) return false;
+    return Boolean(
+      state.playingVideo.live ||
+      state.playerKind === "twitch" ||
+      state.playerKind === "kick" ||
+      (state.ytMedia && state.ytMedia.is_live)
+    );
+  }
+
+  function getLiveSeekWindow(vid) {
+    let start = 0;
+    let end = 0;
+    if (vid && vid.seekable && vid.seekable.length > 0) {
+      start = Number(vid.seekable.start(0) || 0);
+      end = Number(vid.seekable.end(vid.seekable.length - 1) || 0);
+    } else if (vid && vid.buffered && vid.buffered.length > 0) {
+      start = Number(vid.buffered.start(0) || 0);
+      end = Number(vid.buffered.end(vid.buffered.length - 1) || 0);
+    }
+    const syncEdge = (hlsInstance && Number.isFinite(hlsInstance.liveSyncPosition) && hlsInstance.liveSyncPosition > 0)
+      ? Math.min(end || hlsInstance.liveSyncPosition, hlsInstance.liveSyncPosition)
+      : end;
+    const span = Math.max(0, end - start);
+    const cur = (vid && Number.isFinite(vid.currentTime)) ? vid.currentTime : syncEdge;
+    const behindSec = Math.max(0, end - cur);
+    const atEdge = !state.paused && (behindSec <= 10 || span < 4);
+    const pct = span > 2
+      ? (atEdge ? 1000 : Math.max(0, Math.min(1000, Math.round(((cur - start) / span) * 1000))))
+      : 1000;
+    return { start, end, syncEdge, span, cur, behindSec, atEdge, pct };
+  }
+
   function updateYtTimeDom() {
+    if (isCurrentVideoLive()) {
+      const vid = document.getElementById("sp-live-video");
+      const win = getLiveSeekWindow(vid);
+      state.ytCurTime = win.cur;
+      state.liveBehindSec = win.behindSec;
+      state.liveAtEdge = win.atEdge;
+      state.liveSeekPct = win.pct;
+
+      const nowUnix = Date.now() / 1000;
+      const elapsedSec = state.liveStartedAtUnix > 0
+        ? Math.max(0, Math.floor(nowUnix - state.liveStartedAtUnix - (win.atEdge ? 0 : win.behindSec)))
+        : Math.max(0, Math.floor(win.cur));
+      const curStr = formatPlayerSec(elapsedSec);
+      const behindStr = formatPlayerSec(win.behindSec);
+      const rightStr = win.atEdge ? "EN VIVO" : `-${behindStr}`;
+
+      const curEl = document.getElementById("yt-cur-time");
+      if (curEl) curEl.textContent = curStr;
+      const durEl = document.getElementById("yt-dur-time");
+      if (durEl) {
+        durEl.textContent = rightStr;
+        durEl.classList.toggle("at-edge", win.atEdge);
+        durEl.classList.toggle("is-behind", !win.atEdge);
+      }
+      const fsEl = document.getElementById("yt-fs-time");
+      if (fsEl) {
+        fsEl.textContent = win.atEdge ? `● EN VIVO · ${curStr}` : `● -${behindStr} · ${curStr}`;
+      }
+      const edgePill = document.getElementById("live-edge-pill-btn");
+      if (edgePill) edgePill.classList.toggle("is-behind", !win.atEdge);
+      const edgeTxt = document.getElementById("live-edge-pill-txt");
+      if (edgeTxt) {
+        edgeTxt.textContent = win.atEdge ? "EN VIVO · ⟲" : `Ir a EN VIVO (-${behindStr})`;
+      }
+      const pipLive = document.getElementById("pip-live-badge");
+      if (pipLive) {
+        const dotKind = (state.playingVideo && state.playingVideo.kind) || "";
+        pipLive.innerHTML = `<span class="mini-pip-dot live-pulse ${dotKind}" id="pip-live-dot"></span> ${win.atEdge ? `EN VIVO · ${curStr}` : `-${behindStr} · ⟲`}`;
+      }
+      document.querySelectorAll('[data-seek="video"]').forEach((sl) => {
+        if (!sl.matches(":active") && document.activeElement !== sl) sl.value = win.pct;
+        sl.style.setProperty("--range-pct", `${(win.pct / 10).toFixed(1)}%`);
+      });
+      return;
+    }
+
     const curStr = formatPlayerSec(state.ytCurTime);
     const durStr = formatPlayerSec(state.ytDurSec);
     const pct = state.ytDurSec > 0 ? Math.min(1000, Math.round((state.ytCurTime / state.ytDurSec) * 1000)) : 0;
@@ -1336,10 +1748,23 @@
   }
 
   function seekVideoBy(deltaSec) {
-    if (!state.playingVideo || state.playingVideo.live || state.playerKind === "twitch" || state.playerKind === "kick") return;
+    if (!state.playingVideo || state.playerKind === "music") return;
     const vid = document.getElementById("sp-live-video");
     const aud = document.getElementById("sp-yt-audio");
     if (!vid) return;
+    if (isCurrentVideoLive()) {
+      const win = getLiveSeekWindow(vid);
+      if (win.span < 2) return;
+      const maxEdge = Math.max(win.start, win.end - 1.5);
+      const nextT = Math.max(win.start, Math.min(maxEdge, win.cur + deltaSec));
+      try { vid.currentTime = nextT; } catch (_) {}
+      if (aud && (aud.src || hlsAudioInstance)) try { aud.currentTime = nextT; } catch (_) {}
+      updateYtTimeDom();
+      const sign = deltaSec > 0 ? `⏩ +${deltaSec}s` : `⏪ ${deltaSec}s`;
+      const behindAfter = Math.max(0, win.end - nextT);
+      showVideoHud(`${sign} · ${behindAfter <= 8 ? "EN VIVO" : `-${formatPlayerSec(behindAfter)}`}`);
+      return;
+    }
     const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : Number(state.ytDurSec || 0);
     const cur = Number.isFinite(vid.currentTime) ? vid.currentTime : Number(state.ytCurTime || 0);
     const nextT = dur > 0 ? Math.max(0, Math.min(dur - 0.5, cur + deltaSec)) : Math.max(0, cur + deltaSec);
@@ -1420,8 +1845,13 @@
     let lastProgSavedTs = 0;
     let lastTimeUiTs = 0;
     vid.addEventListener("timeupdate", () => {
-      if (state.ytMedia && !state.ytMedia.is_live) {
-        const nowTs = performance.now();
+      const nowTs = performance.now();
+      if (isCurrentVideoLive()) {
+        if (nowTs - lastTimeUiTs >= 450) {
+          lastTimeUiTs = nowTs;
+          updateYtTimeDom();
+        }
+      } else if (state.ytMedia && !state.ytMedia.is_live) {
         if (nowTs - lastTimeUiTs >= 450) {
           lastTimeUiTs = nowTs;
           state.ytCurTime = Number(vid.currentTime || 0);
@@ -1568,13 +1998,14 @@
 
     if (window.Hls && window.Hls.isSupported()) {
       const startPos = startAt > 1.5 ? startAt : -1;
+      const isLiveMode = isCurrentVideoLive();
       const hlsCfg = {
-        enableWorker: false,
+        enableWorker: true,
         lowLatencyMode: false,
         startPosition: startPos,
-        maxBufferLength: 10,
-        maxMaxBufferLength: 18,
-        backBufferLength: 6,
+        maxBufferLength: isLiveMode ? 14 : 12,
+        maxMaxBufferLength: isLiveMode ? 24 : 20,
+        backBufferLength: isLiveMode ? 45 : 8,
         liveSyncDurationCount: 3,
       };
       const hls = new window.Hls(hlsCfg);
@@ -1631,6 +2062,40 @@
     }
   }
 
+  function buildLiveChatRowDom(m) {
+    const row = document.createElement("div");
+    row.className = "live-chat-line";
+    const authorSpan = document.createElement("span");
+    authorSpan.className = "live-chat-author";
+    authorSpan.style.color = m.color || "var(--accent)";
+    authorSpan.textContent = m.author || "Usuario";
+    row.appendChild(authorSpan);
+
+    const segs = Array.isArray(m.segments) && m.segments.length ? m.segments : [{ kind: "text", text: m.text || "", url: "" }];
+    for (const seg of segs) {
+      if (seg.kind === "emote" && seg.url) {
+        const img = document.createElement("img");
+        img.className = "chat-emote";
+        img.src = seg.url;
+        img.alt = seg.text || "";
+        img.title = seg.text || "";
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.onerror = () => {
+          const fb = document.createElement("span");
+          fb.textContent = seg.text || "";
+          img.replaceWith(fb);
+        };
+        row.appendChild(img);
+      } else {
+        const tSpan = document.createElement("span");
+        tSpan.textContent = seg.text || "";
+        row.appendChild(tSpan);
+      }
+    }
+    return row;
+  }
+
   function ensureChatEventListeners() {
     if (chatListenersReady) return;
     const evApi = window.__TAURI__ && window.__TAURI__.event;
@@ -1647,42 +2112,25 @@
 
     evApi.listen("live-chat-msg", (ev) => {
       const m = ev && ev.payload;
-      if (!m || !state.liveChatOpen) return;
+      if (!m) return;
+      if (state.activeChatKey) {
+        if (state.cachedChatLog.key !== state.activeChatKey) {
+          state.cachedChatLog = { key: state.activeChatKey, seenIds: new Set(), messages: [] };
+        }
+        const msgId = String(m.id || "");
+        if (msgId && state.cachedChatLog.seenIds.has(msgId)) return;
+        if (msgId) state.cachedChatLog.seenIds.add(msgId);
+        state.cachedChatLog.messages.push(m);
+        while (state.cachedChatLog.messages.length > 80) {
+          const evicted = state.cachedChatLog.messages.shift();
+          if (evicted && evicted.id) state.cachedChatLog.seenIds.delete(String(evicted.id));
+        }
+      }
+      if (!state.liveChatOpen) return;
       const list = document.getElementById("live-chat-messages");
       if (!list) return;
       const wasAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
-      const row = document.createElement("div");
-      row.className = "live-chat-line";
-      const authorSpan = document.createElement("span");
-      authorSpan.className = "live-chat-author";
-      authorSpan.style.color = m.color || "var(--accent)";
-      authorSpan.textContent = m.author || "Usuario";
-      row.appendChild(authorSpan);
-
-      const segs = Array.isArray(m.segments) && m.segments.length ? m.segments : [{ kind: "text", text: m.text || "", url: "" }];
-      for (const seg of segs) {
-        if (seg.kind === "emote" && seg.url) {
-          const img = document.createElement("img");
-          img.className = "chat-emote";
-          img.src = seg.url;
-          img.alt = seg.text || "";
-          img.title = seg.text || "";
-          img.loading = "lazy";
-          img.decoding = "async";
-          img.onerror = () => {
-            const fb = document.createElement("span");
-            fb.textContent = seg.text || "";
-            img.replaceWith(fb);
-          };
-          row.appendChild(img);
-        } else {
-          const tSpan = document.createElement("span");
-          tSpan.textContent = seg.text || "";
-          row.appendChild(tSpan);
-        }
-      }
-
-      list.appendChild(row);
+      list.appendChild(buildLiveChatRowDom(m));
       while (list.children.length > 120) {
         list.firstElementChild.remove();
       }
@@ -1690,6 +2138,41 @@
         list.scrollTop = list.scrollHeight;
       }
     });
+  }
+
+  function closeActiveLiveChat() {
+    state.activeChatKey = "";
+    if (state.liveChatOpen) {
+      state.liveChatOpen = false;
+      document.body.classList.remove("live-chat-open");
+      tauriInvoke("close_live_chat").catch(() => {});
+    }
+  }
+
+  function hydrateAndConnectLiveChat(platform, channel, chatroomId = null) {
+    const plat = String(platform || "").trim().toLowerCase();
+    const ch = String(channel || "").trim().replace(/^@/, "").toLowerCase();
+    if (!ch || (plat !== "twitch" && plat !== "kick")) return;
+    const chatKey = `${plat}:${ch}`;
+    state.activeChatKey = chatKey;
+    if (state.cachedChatLog.key !== chatKey) {
+      state.cachedChatLog = { key: chatKey, seenIds: new Set(), messages: [] };
+    }
+    ensureChatEventListeners();
+    const list = document.getElementById("live-chat-messages");
+    if (list) {
+      const frag = document.createDocumentFragment();
+      for (const msg of state.cachedChatLog.messages) {
+        frag.appendChild(buildLiveChatRowDom(msg));
+      }
+      list.replaceChildren(frag);
+      list.scrollTop = list.scrollHeight;
+    }
+    tauriInvoke("open_live_chat", {
+      platform: plat,
+      channel: ch,
+      chatroomId: chatroomId || null,
+    }).catch(() => {});
   }
 
   function toggleLiveChat() {
@@ -1702,15 +2185,13 @@
       b.classList.toggle("active", state.liveChatOpen);
     });
     if (state.liveChatOpen) {
-      ensureChatEventListeners();
-      const list = document.getElementById("live-chat-messages");
-      if (list) list.innerHTML = "";
-      tauriInvoke("open_live_chat", {
-        platform: state.playerKind,
-        channel: state.playingVideo.login || state.playingVideo.id,
-        chatroomId: state.playingVideo.chatroomId || null,
-      }).catch(() => {});
+      hydrateAndConnectLiveChat(
+        state.playerKind,
+        state.playingVideo.login || state.playingVideo.id,
+        state.playingVideo.chatroomId || null
+      );
     } else {
+      state.activeChatKey = "";
       tauriInvoke("close_live_chat").catch(() => {});
     }
   }
@@ -1748,8 +2229,10 @@
         if (seq !== feed.reqSeq) return;
         const streams = res && Array.isArray(res.streams) ? res.streams.map(normalizeLiveItem) : [];
         const channels = res && Array.isArray(res.channels) ? res.channels.map(normalizeLiveItem) : [];
+        const categories = res && Array.isArray(res.categories) ? res.categories : [];
         feed.streams = streams;
         feed.channels = channels;
+        feed.categories = categories;
         feed.items = [...streams, ...channels];
       } else if (subtab === "Favoritos") {
         const list = Array.from(state.favorites[p]);
@@ -1761,6 +2244,7 @@
         feed.items = Array.isArray(rawList) ? rawList.map(normalizeLiveItem) : [];
         feed.streams = [];
         feed.channels = [];
+        feed.categories = [];
       } else {
         const lang = subtab === "Español" ? "ES" : "ALL";
         const rawList = await tauriInvoke(p === "twitch" ? "twitch_get_streams" : "kick_get_streams", {
@@ -1771,6 +2255,7 @@
         feed.items = Array.isArray(rawList) ? rawList.map(normalizeLiveItem) : [];
         feed.streams = [];
         feed.channels = [];
+        feed.categories = [];
       }
       feed.loading = false;
       feed.error = "";
@@ -1788,7 +2273,125 @@
   }
 
   function ensureLiveFeed(force = false) {
+    if (state.platform === "kick" && state.subtab === "Categorías") {
+      return ensureKickCategories(state.searchQuery, force);
+    }
     return ensureLiveFeedFor(state.platform, state.subtab, state.searchQuery, force);
+  }
+
+  async function ensureKickCategories(query = "", force = false) {
+    const kc = state.kickCategories;
+    const clean = String(query || "").trim();
+    if (!force && kc.query === clean && (kc.loading || kc.items.length > 0)) return;
+    const seq = ++kc.reqSeq;
+    kc.query = clean;
+    kc.loading = true;
+    kc.error = "";
+    if (state.platform === "kick" && state.subtab === "Categorías" && !state.playerOpen && !state.kickCategoryView) {
+      renderContent(false);
+    }
+    try {
+      const list = await tauriInvoke("kick_get_categories", { query: clean || null });
+      if (seq !== state.kickCategories.reqSeq) return;
+      kc.items = Array.isArray(list) ? list : [];
+      kc.loading = false;
+      kc.error = "";
+    } catch (err) {
+      if (seq !== state.kickCategories.reqSeq) return;
+      kc.loading = false;
+      kc.error = String(err || "No se pudieron cargar las categorías de Kick.");
+    }
+    if (state.platform === "kick" && state.subtab === "Categorías" && !state.playerOpen && !state.kickCategoryView) {
+      renderContent(true);
+    }
+  }
+
+  async function openKickCategory(slug, name, langOverride = null, preserveFromPlayer = null) {
+    const cleanSlug = String(slug || "").trim().toLowerCase();
+    const cleanName = String(name || "").trim();
+    if (!cleanSlug && !cleanName) return;
+
+    const cameFromKickPlayer = preserveFromPlayer !== null
+      ? Boolean(preserveFromPlayer)
+      : Boolean(state.playerOpen && state.playerKind === "kick");
+    const cameWithKickChat = preserveFromPlayer !== null
+      ? Boolean(state.kickCategoryView && state.kickCategoryView.fromPlayerChat)
+      : Boolean(cameFromKickPlayer && state.liveChatOpen);
+
+    if (state.fullscreen || fsTransitioning) await setFullscreen(false);
+    closeActiveLiveChat();
+    state.autoMinimizedVideo = null;
+
+    const initialLang = langOverride || (state.kickCategoryView && state.kickCategoryView.lang) || (state.subtab === "Global" ? "ALL" : "ES");
+    const prevSeq = (state.kickCategoryView && state.kickCategoryView.reqSeq) || 0;
+    const seq = prevSeq + 1;
+    const prevCatMeta = (state.kickCategoryView && (state.kickCategoryView.slug === cleanSlug || state.kickCategoryView.name === cleanName))
+      ? state.kickCategoryView.category
+      : ((state.kickCategories.items || []).find((c) => (cleanSlug && c.slug === cleanSlug) || (cleanName && c.name.toLowerCase() === cleanName.toLowerCase())) || null);
+
+    state.platform = "kick";
+    state.alerts.delete("kick");
+    state.playerOpen = false;
+    state.channelView = null;
+    state.kickCategoryView = {
+      slug: cleanSlug,
+      name: cleanName || (prevCatMeta && prevCatMeta.name) || cleanSlug,
+      lang: initialLang,
+      loading: true,
+      error: "",
+      category: prevCatMeta,
+      streams: [],
+      page: 0,
+      fromPlayer: cameFromKickPlayer,
+      fromPlayerChat: cameWithKickChat,
+      reqSeq: seq,
+    };
+    renderAll(true);
+
+    try {
+      let activeLang = initialLang;
+      let res = await tauriInvoke("kick_get_category_streams", {
+        categorySlug: cleanSlug || null,
+        categoryName: cleanName || null,
+        language: activeLang,
+        limit: 48,
+      });
+      if (!state.kickCategoryView || state.kickCategoryView.reqSeq !== seq) return;
+      let streams = Array.isArray(res && res.streams) ? res.streams.map(normalizeLiveItem) : [];
+
+      // If user clicked a category without forcing ES and there are 0 Spanish streams right now, fallback to Global automatically
+      if (!streams.length && langOverride === null && activeLang === "ES") {
+        activeLang = "ALL";
+        res = await tauriInvoke("kick_get_category_streams", {
+          categorySlug: (res && res.slug) || cleanSlug || null,
+          categoryName: (res && res.name) || cleanName || null,
+          language: "ALL",
+          limit: 48,
+        });
+        if (!state.kickCategoryView || state.kickCategoryView.reqSeq !== seq) return;
+        streams = Array.isArray(res && res.streams) ? res.streams.map(normalizeLiveItem) : [];
+      }
+
+      state.kickCategoryView = {
+        ...state.kickCategoryView,
+        slug: (res && res.slug) || cleanSlug,
+        name: (res && res.name) || cleanName || cleanSlug,
+        lang: activeLang,
+        loading: false,
+        error: "",
+        category: (res && res.category) || state.kickCategoryView.category,
+        streams,
+        page: 0,
+      };
+    } catch (err) {
+      if (!state.kickCategoryView || state.kickCategoryView.reqSeq !== seq) return;
+      state.kickCategoryView = {
+        ...state.kickCategoryView,
+        loading: false,
+        error: String(err || "No se pudieron cargar los directos de esta categoría."),
+      };
+    }
+    if (state.platform === "kick" && !state.playerOpen) renderContent(true);
   }
 
   function activeThemeColors() {
@@ -1939,7 +2542,8 @@
   function subtabsFor(p) {
     if (p === "youtube") return ["Inicio", "Favoritos", "Historial"];
     if (p === "ytmusic") return ["Inicio", "Mi música", "Historial"];
-    if (p === "twitch" || p === "kick") return ["Español", "Global", "Favoritos"];
+    if (p === "kick") return ["Español", "Global", "Categorías", "Favoritos"];
+    if (p === "twitch") return ["Español", "Global", "Favoritos"];
     return [];
   }
 
@@ -1969,7 +2573,109 @@
   }
 
   function isServiceEnabled(id) {
+    if (id === "tickets") return true;
     return !state.disabledServices || !state.disabledServices.has(id);
+  }
+
+  function platIdToTicketArea(id) {
+    const map = {
+      youtube: "YouTube",
+      ytmusic: "YT Music",
+      kick: "Kick",
+      twitch: "Twitch",
+      discord: "Discord",
+      gemini: "Gemini",
+      web: "Web",
+      watchparty: "WatchParty",
+    };
+    return map[id] || "General";
+  }
+
+  async function ensureTicketsLoaded(force = false, syncRemote = false) {
+    if (state.tickets.loading || (state.tickets.loaded && !force && !syncRemote)) return;
+    state.tickets.loading = true;
+    state.tickets.error = "";
+    if (state.platform === "tickets" && !state.playerOpen) {
+      renderContent(false);
+    }
+    try {
+      const res = await tauriInvoke(syncRemote ? "tickets_sync" : "tickets_list");
+      if (res) {
+        if (res.file_path) state.tickets.filePath = res.file_path;
+        if (res.author_name) state.tickets.authorName = res.author_name;
+        if (typeof res.remote_synced === "boolean") state.tickets.remoteSynced = res.remote_synced;
+        if (res.remote_status) state.tickets.remoteStatus = res.remote_status;
+        if (Array.isArray(res.items)) state.tickets.items = res.items;
+      }
+      state.tickets.loaded = true;
+    } catch (err) {
+      state.tickets.error = String(err || "No se pudieron cargar los tickets.");
+    } finally {
+      state.tickets.loading = false;
+      renderRail();
+      if (state.platform === "tickets" && !state.playerOpen) {
+        renderTopBar();
+        renderContent(false);
+      }
+    }
+  }
+
+  async function persistTicketsList(nextItems, deletedIds = []) {
+    state.tickets.error = "";
+    state.tickets.items = nextItems;
+    state.tickets.loading = true;
+    renderRail();
+    if (state.platform === "tickets" && !state.playerOpen) {
+      renderTopBar();
+      renderContent(false);
+    }
+    try {
+      const res = await tauriInvoke("tickets_save", {
+        items: nextItems,
+        deletedIds: Array.isArray(deletedIds) && deletedIds.length ? deletedIds : null,
+      });
+      if (res) {
+        if (res.file_path) state.tickets.filePath = res.file_path;
+        if (res.author_name) state.tickets.authorName = res.author_name;
+        if (typeof res.remote_synced === "boolean") state.tickets.remoteSynced = res.remote_synced;
+        if (res.remote_status) state.tickets.remoteStatus = res.remote_status;
+        state.tickets.items = Array.isArray(res.items) ? res.items : nextItems;
+      }
+      state.tickets.loaded = true;
+    } catch (err) {
+      state.tickets.error = String(err || "No se pudo guardar TICKETS.md.");
+    } finally {
+      state.tickets.loading = false;
+      renderRail();
+      if (state.platform === "tickets" && !state.playerOpen) {
+        renderTopBar();
+        renderContent(false);
+      }
+    }
+  }
+
+  function formatNowTicketStamp() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function nextTicketId(items) {
+    const rawAuthor = String((state.tickets && state.tickets.authorName) || "SP").trim();
+    const parts = rawAuthor.split(/\s+/).filter(Boolean);
+    const initials = (parts.length >= 2
+      ? `${parts[0][0]}${parts[1][0]}`
+      : rawAuthor.slice(0, 2)
+    ).toUpperCase().replace(/[^A-Z0-9]/g, "") || "SP";
+    const stamp = Math.floor(Date.now() / 1000).toString(36).toUpperCase().slice(-4);
+    const rand = Math.floor(Math.random() * 1296).toString(36).toUpperCase().padStart(2, "0");
+    let candidate = `T-${initials}-${stamp}${rand}`;
+    const used = new Set((items || []).map((t) => String(t.id || "").trim()));
+    while (used.has(candidate)) {
+      const r2 = Math.floor(Math.random() * 1296).toString(36).toUpperCase().padStart(2, "0");
+      candidate = `T-${initials}-${stamp}${r2}`;
+    }
+    return candidate;
   }
 
   function getEnabledRotationPlatforms() {
@@ -2005,7 +2711,7 @@
         state.webTabs = [createWebTab(0)];
         state.activeWebTabSlot = 0;
       } else if (id === "ytmusic") {
-        const aud = document.getElementById("ytm-audio");
+        const aud = document.getElementById("sp-music-audio") || document.getElementById("ytm-audio");
         if (aud) {
           try {
             aud.pause();
@@ -2015,18 +2721,23 @@
         if (state.playerOpen && state.playerKind === "music") {
           state.playerOpen = false;
         }
+        state.autoMinimizedMusic = null;
         state.musicActive = false;
         state.playingMusic = null;
       } else if (id === "youtube" || id === "twitch" || id === "kick") {
+        if (state.autoMinimizedVideo && state.autoMinimizedVideo.platform === id) {
+          state.autoMinimizedVideo = null;
+        }
+        const playingPlat = state.playingVideo ? platformForPlayerKind(state.playingVideo.kind) : "";
         const matchesVideo = id === "youtube" && state.playerKind === "video";
-        if (state.playerOpen && (matchesVideo || state.playerKind === id)) {
+        if (playingPlat === id || (state.playerOpen && (matchesVideo || state.playerKind === id))) {
           destroyLiveVideo(true);
           state.playingVideo = null;
           state.liveStream = null;
-          state.liveChatOpen = false;
-          document.body.classList.remove("live-chat-open");
-          tauriInvoke("close_live_chat").catch(() => {});
-          state.playerOpen = false;
+          closeActiveLiveChat();
+          if (state.playerOpen && (matchesVideo || state.playerKind === id)) {
+            state.playerOpen = false;
+          }
         }
       }
       scheduleSaveState();
@@ -2046,14 +2757,90 @@
     renderAll(false);
   }
 
+  function platformForPlayerKind(kind) {
+    if (kind === "music") return "ytmusic";
+    if (kind === "twitch") return "twitch";
+    if (kind === "kick") return "kick";
+    return "youtube";
+  }
+
+  function activePlayingVideoKey(v = state.playingVideo) {
+    if (!v) return "";
+    const plat = platformForPlayerKind(v.kind);
+    const raw = (plat === "twitch" || plat === "kick") ? (v.login || v.id || "") : (v.id || v.login || "");
+    return (plat === "twitch" || plat === "kick")
+      ? String(raw).trim().toLowerCase()
+      : String(raw).trim();
+  }
+
+  function snapshotOpenPlayerForAutoRestore() {
+    if (!state.playerOpen) return;
+    if (state.playerKind === "music") {
+      if (state.musicActive && state.playingMusic) {
+        state.autoMinimizedMusic = {
+          platform: "ytmusic",
+          id: String(state.playingMusic.id || ""),
+          ytmRightTab: state.ytmRightTab || "queue",
+        };
+      }
+      return;
+    }
+    if (state.playingVideo) {
+      const vPlat = platformForPlayerKind(state.playingVideo.kind || state.playerKind);
+      state.autoMinimizedVideo = {
+        platform: vPlat,
+        playerKind: state.playingVideo.kind || state.playerKind,
+        key: activePlayingVideoKey(state.playingVideo),
+        liveChatOpen: Boolean(state.liveChatOpen),
+        ytInfoOpen: Boolean(state.ytInfoOpen),
+        ytInfoTab: state.ytInfoTab || "comments",
+      };
+    }
+  }
+
   function switchPlatform(p, animate = true) {
     if (!isServiceEnabled(p)) return;
-    if (state.liveChatOpen) {
-      state.liveChatOpen = false;
-      document.body.classList.remove("live-chat-open");
-      tauriInvoke("close_live_chat").catch(() => {});
-    }
     const prevPlat = state.platform;
+    const openPlat = state.playerOpen ? platformForPlayerKind(state.playerKind) : null;
+
+    if (prevPlat === p && state.playerOpen) {
+      if (state.playerKind === "music") {
+        state.autoMinimizedMusic = null;
+      } else {
+        state.autoMinimizedVideo = null;
+        saveYtPlaybackProgress(true);
+      }
+      closeActiveLiveChat();
+      state.playerOpen = false;
+      state.theater = false;
+      document.body.classList.remove("theater");
+      if (state.fullscreen || fsTransitioning) setFullscreen(false);
+      renderAll(animate);
+      if (p === "twitch" || p === "kick") ensureLiveFeed(false);
+      else if (p === "youtube") ensureYoutubeHome(false);
+      else if (p === "ytmusic") ensureYtmHome(false);
+      return;
+    }
+
+    if (prevPlat !== p && state.playerOpen) {
+      if (openPlat === p) {
+        if (p === "ytmusic") state.autoMinimizedMusic = null;
+        else state.autoMinimizedVideo = null;
+        state.platform = p;
+        state.alerts.delete(p);
+        state.discordTheater = false;
+        document.body.classList.remove("dc-theater");
+        if (state.fullscreen || fsTransitioning) setFullscreen(false);
+        if (prevPlat === "discord") syncDiscordOverlay(false);
+        if (prevPlat === "gemini") syncGeminiOverlay(false);
+        if (prevPlat === "web") syncWebOverlay(false);
+        renderAll(animate);
+        return;
+      }
+      snapshotOpenPlayerForAutoRestore();
+    }
+
+    closeActiveLiveChat();
     state.platform = p;
     state.alerts.delete(p);
     if (p === "discord") {
@@ -2066,8 +2853,23 @@
     document.body.classList.remove("theater", "dc-theater");
     if (state.fullscreen || fsTransitioning) setFullscreen(false);
     state.channelView = null;
+    state.kickCategoryView = null;
+    state.ytmArtistView = null;
+    state.ytmPlaylistView = null;
     state.searchQuery = "";
+    state.searchSuggest = [];
+    state.searchSuggestCats = [];
     state.subtab = defaultSubtabFor(p);
+
+    if (prevPlat !== "tickets" && p === "tickets") {
+      const activeContextPlat = state.playerOpen
+        ? platformForPlayerKind(state.playerKind)
+        : prevPlat;
+      state.ticketsLastPlat = platIdToTicketArea(activeContextPlat);
+      if (!state.tickets.editingId && (!state.tickets.draft.title || !state.tickets.draft.title.trim())) {
+        state.tickets.draft.platform = state.ticketsLastPlat;
+      }
+    }
     if (prevPlat === "discord" && p !== "discord") {
       syncDiscordOverlay(false);
     }
@@ -2077,13 +2879,66 @@
     if (prevPlat === "web" && p !== "web") {
       syncWebOverlay(false);
     }
+
+    let restoredLiveChat = false;
+    let restoredMusicLyrics = false;
+    if (
+      (p === "kick" || p === "twitch" || p === "youtube") &&
+      state.playingVideo &&
+      platformForPlayerKind(state.playingVideo.kind) === p &&
+      state.autoMinimizedVideo &&
+      state.autoMinimizedVideo.platform === p &&
+      state.autoMinimizedVideo.key === activePlayingVideoKey(state.playingVideo)
+    ) {
+      const snap = state.autoMinimizedVideo;
+      state.autoMinimizedVideo = null;
+      state.activeDeck = "video";
+      state.playerKind = state.playingVideo.kind;
+      state.playerOpen = true;
+      if (p === "kick" || p === "twitch") {
+        state.liveChatOpen = Boolean(snap.liveChatOpen);
+        document.body.classList.toggle("live-chat-open", state.liveChatOpen);
+        restoredLiveChat = state.liveChatOpen;
+      } else if (p === "youtube") {
+        state.ytInfoOpen = Boolean(snap.ytInfoOpen);
+        state.ytInfoTab = snap.ytInfoTab || "comments";
+      }
+    } else if (
+      p === "ytmusic" &&
+      state.musicActive &&
+      state.playingMusic &&
+      state.autoMinimizedMusic &&
+      state.autoMinimizedMusic.platform === "ytmusic"
+    ) {
+      const snap = state.autoMinimizedMusic;
+      state.autoMinimizedMusic = null;
+      state.activeDeck = "music";
+      state.playerKind = "music";
+      state.playerOpen = true;
+      state.ytmRightTab = snap.ytmRightTab || state.ytmRightTab || "queue";
+      restoredMusicLyrics = state.ytmRightTab === "lyrics";
+    }
+
     renderAll(animate);
+
+    if (restoredLiveChat && state.playingVideo) {
+      hydrateAndConnectLiveChat(
+        state.playerKind,
+        state.playingVideo.login || state.playingVideo.id,
+        state.playingVideo.chatroomId || null
+      );
+      return;
+    }
+    if (restoredMusicLyrics && state.playingMusic) {
+      ensureYtmLyrics(state.playingMusic, false);
+      requestAnimationFrame(() => syncActiveLyricDom(true));
+    }
+
     if (p === "twitch" || p === "kick") {
       ensureLiveFeed(false);
     } else if (p === "youtube") {
       ensureYoutubeHome(false);
     } else if (p === "ytmusic") {
-      state.ytmPlaylistView = null;
       ensureYtmHome(false);
     } else if (p === "discord") {
       requestAnimationFrame(() => syncDiscordOverlay(!state.discordHibernated));
@@ -2092,6 +2947,8 @@
       requestAnimationFrame(() => syncGeminiOverlay(true));
     } else if (p === "web") {
       requestAnimationFrame(() => syncWebOverlay(false));
+    } else if (p === "tickets") {
+      ensureTicketsLoaded(true, true);
     }
   }
 
@@ -2119,11 +2976,19 @@
         setTimeout(() => rej(new Error("Tiempo de espera agotado al preparar YouTube.")), 30000)
       );
       const res = await Promise.race([resolvePromise, timeoutPromise]);
-      if (seq !== liveStreamReqSeq || !state.playerOpen) return;
+      if (seq !== liveStreamReqSeq || !state.playingVideo) return;
       state.ytMedia = res;
       state.playerLoading = false;
       state.playerError = "";
       state.ytDurSec = Number(res.duration_sec || state.ytDurSec || 0);
+      if (res.is_live) {
+        state.liveStartedAtUnix = Number(res.started_at_unix || 0);
+        state.liveBehindSec = 0;
+        state.liveAtEdge = true;
+        state.liveSeekPct = 1000;
+      } else {
+        state.liveStartedAtUnix = 0;
+      }
       if (state.playingVideo) {
         state.playingVideo = {
           ...state.playingVideo,
@@ -2133,7 +2998,11 @@
           live: Boolean(res.is_live),
         };
       }
-      renderContent(false);
+      if (state.playerOpen && state.playerKind !== "music") {
+        renderContent(false);
+      } else {
+        updateMiniPipVisibility();
+      }
       renderBottomBar();
       const chosen = (res.variants || []).find((x) => x.label === res.selected_label) || (res.variants || [])[0];
       const saved = getYtProgressEntry(videoId);
@@ -2169,10 +3038,14 @@
         ? { login, quality: state.defaultQuality, audioOnly }
         : { slug: login, quality: state.defaultQuality, audioOnly };
       const res = await tauriInvoke(cmd, args);
-      if (seq !== liveStreamReqSeq || !state.playerOpen) return;
+      if (seq !== liveStreamReqSeq || !state.playingVideo) return;
       state.liveStream = res;
       state.playerLoading = false;
       state.playerError = "";
+      state.liveStartedAtUnix = Number(res.started_at_unix || state.liveStartedAtUnix || 0);
+      state.liveBehindSec = 0;
+      state.liveAtEdge = true;
+      state.liveSeekPct = 1000;
       state.playingVideo = {
         ...state.playingVideo,
         id: res.login,
@@ -2181,20 +3054,20 @@
         title: res.title || state.playingVideo.title,
         author: res.author || state.playingVideo.author,
         meta: res.game || state.playingVideo.meta,
+        gameSlug: res.game_slug || state.playingVideo.gameSlug || "",
         viewers: res.viewers || state.playingVideo.viewers,
         live: true,
         chatroomId: res.chatroom_id || null,
       };
-      renderContent(false);
+      if (state.playerOpen && state.playerKind !== "music") {
+        renderContent(false);
+      } else {
+        updateMiniPipVisibility();
+      }
       renderBottomBar();
       attachHlsToVideo(res.proxy_url);
-      if (state.liveChatOpen) {
-        ensureChatEventListeners();
-        tauriInvoke("open_live_chat", {
-          platform: kind,
-          channel: res.login,
-          chatroomId: res.chatroom_id || null,
-        }).catch(() => {});
+      if (state.playerOpen && state.liveChatOpen) {
+        hydrateAndConnectLiveChat(kind, res.login, res.chatroom_id || null);
       }
     } catch (err) {
       if (seq !== liveStreamReqSeq) return;
@@ -2207,9 +3080,11 @@
   function openMedia(id, kind, opts = {}) {
     if (kind === "music") {
       const shouldKeepView = Boolean(opts && opts.preserveView) && !(state.playerOpen && state.playerKind === "music");
-      if (!shouldKeepView && state.liveChatOpen) {
-        state.liveChatOpen = false;
-        document.body.classList.remove("live-chat-open");
+      if (!shouldKeepView) {
+        if (state.playerOpen && state.playerKind !== "music") {
+          snapshotOpenPlayerForAutoRestore();
+        }
+        closeActiveLiveChat();
       }
       const found = collectAllKnownMusicTracks().find((x) => x.id === id);
       if (!found) return;
@@ -2217,10 +3092,17 @@
       return;
     }
 
+    if (state.playerOpen && state.playerKind === "music") {
+      snapshotOpenPlayerForAutoRestore();
+    }
+    state.autoMinimizedVideo = null;
+    closeActiveLiveChat();
+
     if (kind === "twitch" || kind === "kick") {
       destroyLiveVideo(false);
       const pool = [
         ...((state.liveFeeds[kind] && state.liveFeeds[kind].items) || []),
+        ...(kind === "kick" && state.kickCategoryView && Array.isArray(state.kickCategoryView.streams) ? state.kickCategoryView.streams : []),
         ...(state.searchSuggest || []),
         ...(state.channelData && state.channelData.item ? [state.channelData.item] : []),
       ];
@@ -2241,6 +3123,10 @@
       state.playerOpen = true;
       state.paused = false;
       state.liveStream = null;
+      state.liveStartedAtUnix = Number(found.startedAtUnix || 0);
+      state.liveBehindSec = 0;
+      state.liveAtEdge = true;
+      state.liveSeekPct = 1000;
       state.liveChatOpen = false;
       state.resumeMedia = null;
       trackLastMedia(kind, found, 0);
@@ -2298,28 +3184,62 @@
 
   let stageClickTimer = null;
 
+  function expandMiniPipToPlayer() {
+    if (!state.playingVideo) return;
+    if (state.playerOpen && state.playerKind === "music") {
+      snapshotOpenPlayerForAutoRestore();
+    }
+    const vPlat = platformForPlayerKind(state.playingVideo.kind);
+    if (isServiceEnabled(vPlat)) {
+      state.platform = vPlat;
+      state.alerts.delete(vPlat);
+    }
+    let restoreChat = false;
+    if (
+      state.autoMinimizedVideo &&
+      state.autoMinimizedVideo.platform === vPlat &&
+      state.autoMinimizedVideo.key === activePlayingVideoKey(state.playingVideo)
+    ) {
+      if (vPlat === "kick" || vPlat === "twitch") {
+        state.liveChatOpen = Boolean(state.autoMinimizedVideo.liveChatOpen);
+        restoreChat = state.liveChatOpen;
+      } else if (vPlat === "youtube") {
+        state.ytInfoOpen = Boolean(state.autoMinimizedVideo.ytInfoOpen);
+        state.ytInfoTab = state.autoMinimizedVideo.ytInfoTab || "comments";
+      }
+    }
+    state.autoMinimizedVideo = null;
+    state.activeDeck = "video";
+    state.playerKind = state.playingVideo.kind;
+    state.playerOpen = true;
+    state.theater = false;
+    document.body.classList.remove("theater");
+    document.body.classList.toggle("live-chat-open", Boolean(state.liveChatOpen));
+    renderAll(false);
+    if (restoreChat && state.playingVideo) {
+      hydrateAndConnectLiveChat(
+        state.playerKind,
+        state.playingVideo.login || state.playingVideo.id,
+        state.playingVideo.chatroomId || null
+      );
+    }
+  }
+
   async function toggleTheater() {
     clearTimeout(stageClickTimer);
     stageClickTimer = null;
     if (state.fullscreen || fsTransitioning) await setFullscreen(false);
     if (state.playerOpen && state.playerKind !== "music") {
       saveYtPlaybackProgress(true);
-      if (state.liveChatOpen) {
-        state.liveChatOpen = false;
-        document.body.classList.remove("live-chat-open");
-        tauriInvoke("close_live_chat").catch(() => {});
-      }
+      state.autoMinimizedVideo = null;
+      closeActiveLiveChat();
       state.playerOpen = false;
       state.theater = false;
       document.body.classList.remove("theater");
       return renderAll(false);
     }
     if (state.playingVideo) {
-      state.playerKind = state.playingVideo.kind;
-      state.playerOpen = true;
-      state.theater = false;
-      document.body.classList.remove("theater");
-      return renderAll(false);
+      return expandMiniPipToPlayer();
     }
   }
 
@@ -2327,16 +3247,31 @@
     if (!state.musicActive || !state.playingMusic) return;
     if (state.fullscreen || fsTransitioning) await setFullscreen(false);
     if (state.playerOpen && state.playerKind === "music") {
+      state.autoMinimizedMusic = null;
       state.playerOpen = false;
       state.theater = false;
       document.body.classList.remove("theater");
       return renderAll(false);
     }
+    if (state.playerOpen && state.playerKind !== "music") {
+      snapshotOpenPlayerForAutoRestore();
+      closeActiveLiveChat();
+    }
+    state.autoMinimizedMusic = null;
+    if (isServiceEnabled("ytmusic")) {
+      state.platform = "ytmusic";
+      state.alerts.delete("ytmusic");
+    }
+    state.activeDeck = "music";
     state.playerKind = "music";
     state.playerOpen = true;
     state.theater = false;
     document.body.classList.remove("theater");
-    return renderAll(true);
+    renderAll(true);
+    if (state.ytmRightTab === "lyrics" && state.playingMusic) {
+      ensureYtmLyrics(state.playingMusic, false);
+      requestAnimationFrame(() => syncActiveLyricDom(true));
+    }
   }
 
   let fsHideTimer = null;
@@ -2482,6 +3417,14 @@
       ${primary.map(btnHtml).join("")}
       <div class="rail-sep"></div>
       ${social.map(btnHtml).join("")}
+      ${(() => {
+        const tkActive = state.platform === "tickets";
+        const pendingCnt = ((state.tickets && state.tickets.items) || []).filter((x) => x.status !== "resolved").length;
+        return `<button class="rail-btn ${tkActive ? "active" : ""}" style="--plat-color:#F59E0B;--alert-color:#F59E0B" data-rail="tickets" aria-label="Tickets y notas para Antigravity" title="Tickets y notas para Antigravity${pendingCnt ? ` (${pendingCnt} pendientes)` : ""}">
+          ${SP.platformIconSvg("tickets", "#F59E0B", 20)}
+          ${pendingCnt > 0 ? `<span class="rail-badge-count">${pendingCnt > 99 ? "99+" : pendingCnt}</span>` : ""}
+        </button>`;
+      })()}
       <div class="rail-spacer" data-tauri-drag-region></div>
       <button class="rail-btn" data-open-modal="shortcuts" aria-label="Atajos">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 .5c0 1.5-2.5 2-2.5 3.5"/><circle cx="12" cy="17" r=".8" fill="currentColor"/></svg>
@@ -2510,6 +3453,7 @@
     if (!clean) return;
     if (p === "youtube") {
       if (state.fullscreen || fsTransitioning) await setFullscreen(false);
+      state.autoMinimizedVideo = null;
       state.playerOpen = false;
       state.platform = "youtube";
       state.channelView = rawKey;
@@ -2540,11 +3484,8 @@
     }
     if (p !== "twitch" && p !== "kick") return;
 
-    if (state.liveChatOpen) {
-      state.liveChatOpen = false;
-      document.body.classList.remove("live-chat-open");
-      tauriInvoke("close_live_chat").catch(() => {});
-    }
+    closeActiveLiveChat();
+    state.autoMinimizedVideo = null;
     if (state.fullscreen) setFullscreen(false);
     state.playerOpen = false;
     state.platform = p;
@@ -2552,9 +3493,11 @@
 
     const cachedPool = [
       ...((state.liveFeeds[p] && state.liveFeeds[p].items) || []),
+      ...(p === "kick" && state.kickCategoryView && Array.isArray(state.kickCategoryView.streams) ? state.kickCategoryView.streams : []),
       ...(state.searchSuggest || []),
     ];
     const quickHit = cachedPool.find((x) => (x.login || "").toLowerCase() === clean || (x.author || "").toLowerCase() === clean) || null;
+    state.kickCategoryView = null;
     state.channelView = clean;
     state.channelData = { loading: !quickHit, item: quickHit };
     renderAll(true);
@@ -2580,12 +3523,58 @@
     const pop = document.getElementById("search-suggest-pop");
     if (!pop) return;
     const p = state.platform;
-    if ((p !== "twitch" && p !== "kick") || !(state.searchQuery || "").trim()) {
+    if ((p !== "twitch" && p !== "kick") || (p === "kick" && state.subtab === "Categorías") || !(state.searchQuery || "").trim()) {
       pop.classList.remove("open");
       pop.innerHTML = "";
       return;
     }
     pop.innerHTML = "";
+
+    const topCats = p === "kick" ? (state.searchSuggestCats || []).slice(0, 3) : [];
+    if (topCats.length) {
+      const catHead = document.createElement("div");
+      catHead.className = "suggest-head";
+      catHead.textContent = "Categorías";
+      pop.appendChild(catHead);
+      for (const cat of topCats) {
+        const btn = document.createElement("button");
+        btn.className = "suggest-row";
+        btn.type = "button";
+        btn.dataset.kickCat = cat.slug || "";
+        btn.dataset.kickCatName = cat.name || "";
+
+        const av = document.createElement("div");
+        av.className = "suggest-avatar";
+        av.style.borderRadius = "6px";
+        av.textContent = (cat.name || "K").charAt(0).toUpperCase();
+        if (cat.banner_url) {
+          const img = document.createElement("img");
+          img.className = "avatar-img";
+          img.src = cat.banner_url;
+          img.alt = "";
+          img.onerror = () => img.remove();
+          av.appendChild(img);
+        }
+        const name = document.createElement("span");
+        name.style.flex = "1";
+        name.style.overflow = "hidden";
+        name.style.textOverflow = "ellipsis";
+        name.style.whiteSpace = "nowrap";
+        name.textContent = cat.name;
+        btn.appendChild(av);
+        btn.appendChild(name);
+        if (cat.viewers > 0) {
+          const vBadge = document.createElement("span");
+          vBadge.style.fontSize = "11px";
+          vBadge.style.color = "#53FC18";
+          vBadge.style.fontWeight = "700";
+          vBadge.textContent = cat.viewers >= 1000 ? `${(cat.viewers / 1000).toFixed(1).replace(/\.0$/, "")}K` : String(cat.viewers);
+          btn.appendChild(vBadge);
+        }
+        pop.appendChild(btn);
+      }
+    }
+
     const head = document.createElement("div");
     head.className = "suggest-head";
     head.textContent = "Canales";
@@ -2645,9 +3634,11 @@
     bar.classList.toggle("hidden", hideTop);
     if (hideTop) return;
 
-    const pObj = SP.PLATFORMS.find((x) => x.id === state.platform) || SP.PLATFORMS[0];
+    const pObj = state.platform === "tickets"
+      ? { id: "tickets", label: "Tickets", color: "#F59E0B" }
+      : (SP.PLATFORMS.find((x) => x.id === state.platform) || SP.PLATFORMS[0]);
     const tabs = subtabsFor(state.platform);
-    const showSearch = state.platform !== "watchparty" && state.platform !== "discord" && state.platform !== "gemini" && state.platform !== "web";
+    const showSearch = state.platform !== "watchparty" && state.platform !== "tickets" && state.platform !== "discord" && state.platform !== "gemini" && state.platform !== "web";
     const isDiscord = state.platform === "discord";
     const isGemini = state.platform === "gemini";
     const isWeb = state.platform === "web";
@@ -2721,6 +3712,11 @@
         </div>`;
     } else if (state.platform === "watchparty") {
       leftControls = `<span class="dc-status-pill">${state.watchparty.connected ? "Conectado" : "Desconectado"}</span>`;
+    } else if (state.platform === "tickets") {
+      const tkItems = (state.tickets && state.tickets.items) || [];
+      const pend = tkItems.filter((x) => x.status !== "resolved").length;
+      const resv = tkItems.filter((x) => x.status === "resolved").length;
+      leftControls = `<span class="dc-status-pill">${pend} pendientes · ${resv} resueltos</span>`;
     }
 
     const acc = state.ytAccount || {};
@@ -2792,8 +3788,20 @@
         if (state.platform === "twitch" || state.platform === "kick") {
           const pNow = state.platform;
           const qNow = state.searchQuery.trim();
+          state.kickCategoryView = null;
+          if (pNow === "kick" && state.subtab === "Categorías") {
+            renderSearchSuggestions([]);
+            clearTimeout(searchDebounceTimer);
+            if (!qNow) {
+              ensureKickCategories("", true);
+              return;
+            }
+            searchDebounceTimer = setTimeout(() => ensureKickCategories(qNow, true), 260);
+            return;
+          }
           if (!qNow) {
             state.searchSuggest = [];
+            state.searchSuggestCats = [];
             renderSearchSuggestions([]);
             clearTimeout(searchDebounceTimer);
             ensureLiveFeed(true);
@@ -2807,6 +3815,7 @@
               if (state.platform !== pNow || state.searchQuery.trim() !== qNow) return;
               const streams = raw && Array.isArray(raw.streams) ? raw.streams.map(normalizeLiveItem) : [];
               const channels = raw && Array.isArray(raw.channels) ? raw.channels.map(normalizeLiveItem) : [];
+              state.searchSuggestCats = pNow === "kick" && raw && Array.isArray(raw.categories) ? raw.categories : [];
               const merged = [];
               const seenL = new Set();
               for (const x of [...channels, ...streams]) {
@@ -2835,14 +3844,21 @@
         }
         if (state.platform === "ytmusic") {
           const qNow = state.searchQuery.trim();
+          if (state.playerOpen && state.playerKind === "music") {
+            state.autoMinimizedMusic = null;
+            state.playerOpen = false;
+          }
           state.ytmPlaylistView = null;
+          state.ytmArtistView = null;
           clearTimeout(searchDebounceTimer);
           if (!qNow) {
-            state.ytmSearch = { query: "", loading: false, error: "", tracks: [], collections: [], reqSeq: state.ytmSearch.reqSeq };
+            state.ytmSearch = { query: "", loading: false, error: "", tracks: [], collections: [], artists: [], reqSeq: state.ytmSearch.reqSeq };
+            renderBottomBar();
             renderContent(true);
             return;
           }
-          searchDebounceTimer = setTimeout(() => searchYtm(qNow), 420);
+          renderBottomBar();
+          searchDebounceTimer = setTimeout(() => searchYtm(qNow), 360);
           return;
         }
         renderContent(true);
@@ -2854,6 +3870,7 @@
           const pop = document.getElementById("search-suggest-pop");
           if (pop) pop.classList.remove("open");
           state.channelView = null;
+          state.kickCategoryView = null;
           state.pages[state.platform] = 0;
           ensureLiveFeed(true);
         } else if (e.key === "Enter" && state.platform === "youtube") {
@@ -2867,7 +3884,13 @@
         } else if (e.key === "Enter" && state.platform === "ytmusic") {
           e.preventDefault();
           clearTimeout(searchDebounceTimer);
+          if (state.playerOpen && state.playerKind === "music") {
+            state.autoMinimizedMusic = null;
+            state.playerOpen = false;
+            renderBottomBar();
+          }
           state.ytmPlaylistView = null;
+          state.ytmArtistView = null;
           const qNow = state.searchQuery.trim();
           searchYtm(qNow);
         }
@@ -2938,6 +3961,8 @@
       area.innerHTML = SP.views.renderWeb(state);
     } else if (state.platform === "watchparty") {
       area.innerHTML = SP.views.renderWatchParty(state);
+    } else if (state.platform === "tickets") {
+      area.innerHTML = SP.views.renderTickets(state);
     } else {
       area.innerHTML = SP.views.renderVideoOrLive(state, animate);
     }
@@ -3345,7 +4370,7 @@
         <div class="bar-art" style="background:${esc(item.bg || "var(--surface2)")}">${barImg}${SP.platformIconSvg("ytmusic", "rgba(255,255,255,0.45)", 18)}</div>
         <div class="bar-meta">
           <div class="bar-title">${esc(item.title)}</div>
-          <div class="bar-sub">YT Music · ${esc(item.author)}</div>
+          <div class="bar-sub">YT Music · ${item.author && item.author.toLowerCase() !== "youtube music" ? `<span class="ytm-inline-artist" data-open-ytm-artist="${esc(item.artistId || "")}" data-ytm-artist-name="${esc(item.author)}" data-ytm-artist-vid="${esc(item.id)}" title="Ver perfil de ${esc(item.author)}">${esc(item.author)}</span>` : esc(item.author)}</div>
         </div>
       </div>
       <div class="bar-controls">
@@ -3948,11 +4973,18 @@
 
     const sub = e.target.closest("[data-subtab]");
     if (sub) {
+      if (state.playerOpen && state.playerKind === "music") {
+        state.autoMinimizedMusic = null;
+        state.playerOpen = false;
+      }
       state.subtab = sub.dataset.subtab;
       state.channelView = null;
+      state.kickCategoryView = null;
       state.searchQuery = "";
       state.searchSuggest = [];
+      state.searchSuggestCats = [];
       state.ytmPlaylistView = null;
+      state.ytmArtistView = null;
       state.pages[state.platform] = 0;
       renderAll(true);
       if (state.platform === "youtube" && state.subtab === "Favoritos") {
@@ -3976,6 +5008,60 @@
         return loadMoreYoutubeHome(targetP);
       }
       return renderContent(true);
+    }
+
+    const tkFilterBtn = e.target.closest("[data-ticket-filter]");
+    if (tkFilterBtn) {
+      state.tickets.filter = tkFilterBtn.dataset.ticketFilter || "pending";
+      return renderContent(false);
+    }
+
+    const tkToggleBtn = e.target.closest("[data-ticket-toggle]");
+    if (tkToggleBtn) {
+      const tid = tkToggleBtn.dataset.ticketToggle;
+      const stamp = formatNowTicketStamp();
+      const nowMs = Date.now();
+      const nextList = (state.tickets.items || []).map((item) => {
+        if (item.id !== tid) return item;
+        const willResolve = item.status !== "resolved";
+        return {
+          ...item,
+          status: willResolve ? "resolved" : "pending",
+          resolved_at: willResolve ? stamp : "",
+          updated_at_ms: nowMs,
+        };
+      });
+      return persistTicketsList(nextList);
+    }
+
+    const tkEditBtn = e.target.closest("[data-ticket-edit]");
+    if (tkEditBtn) {
+      const tid = tkEditBtn.dataset.ticketEdit;
+      const found = (state.tickets.items || []).find((x) => x.id === tid);
+      if (found) {
+        state.tickets.editingId = found.id;
+        state.tickets.draft = {
+          title: found.title || "",
+          description: found.description || "",
+          kind: found.kind || "bug",
+          platform: found.platform || "General",
+          priority: found.priority || "normal",
+        };
+        renderContent(false);
+        const inp = document.getElementById("tk-title-input");
+        if (inp) inp.focus();
+      }
+      return;
+    }
+
+    const tkDelBtn = e.target.closest("[data-ticket-delete]");
+    if (tkDelBtn) {
+      const tid = tkDelBtn.dataset.ticketDelete;
+      if (state.tickets.editingId === tid) {
+        state.tickets.editingId = "";
+      }
+      const nextList = (state.tickets.items || []).filter((x) => x.id !== tid);
+      return persistTicketsList(nextList, [tid]);
     }
 
     const ytFavBtn = e.target.closest("[data-yt-fav-id]");
@@ -4066,6 +5152,35 @@
       return renderContent(false);
     }
 
+    const kickCatTarget = e.target.closest("[data-kick-cat]");
+    if (kickCatTarget) {
+      e.stopPropagation();
+      const pop = document.getElementById("search-suggest-pop");
+      if (pop) pop.classList.remove("open");
+      return openKickCategory(kickCatTarget.dataset.kickCat || "", kickCatTarget.dataset.kickCatName || "");
+    }
+
+    const kickCatLangBtn = e.target.closest("[data-kick-cat-lang]");
+    if (kickCatLangBtn && state.kickCategoryView) {
+      e.stopPropagation();
+      const nextLang = kickCatLangBtn.dataset.kickCatLang === "ALL" ? "ALL" : "ES";
+      return openKickCategory(
+        state.kickCategoryView.slug,
+        state.kickCategoryView.name,
+        nextLang,
+        state.kickCategoryView.fromPlayer
+      );
+    }
+
+    const kickCatPageBtn = e.target.closest("[data-kick-cat-page]");
+    if (kickCatPageBtn && state.kickCategoryView) {
+      e.stopPropagation();
+      state.kickCategoryView.page = Number(kickCatPageBtn.dataset.kickCatPage) || 0;
+      const area = document.getElementById("content-area");
+      if (area) area.scrollTop = 0;
+      return renderContent(true);
+    }
+
     const suggestItem = e.target.closest("[data-suggest-channel]");
     if (suggestItem) {
       e.stopPropagation();
@@ -4110,6 +5225,50 @@
       return openChannelPage(chTarget.dataset.channel, state.platform, chTarget.dataset.channelName || "");
     }
 
+    const ytmArtistBtn = e.target.closest("[data-open-ytm-artist]");
+    if (ytmArtistBtn) {
+      e.stopPropagation();
+      return openYtmArtist(
+        ytmArtistBtn.dataset.openYtmArtist || "",
+        ytmArtistBtn.dataset.ytmArtistName || "",
+        ytmArtistBtn.dataset.ytmArtistVid || ""
+      );
+    }
+
+    const ytmRtabBtn = e.target.closest("[data-ytm-rtab]");
+    if (ytmRtabBtn) {
+      e.stopPropagation();
+      const nextTab = ytmRtabBtn.dataset.ytmRtab === "lyrics" ? "lyrics" : "queue";
+      state.ytmRightTab = nextTab;
+      if (nextTab === "lyrics" && state.playingMusic) {
+        ensureYtmLyrics(state.playingMusic, false);
+      }
+      renderContent(false);
+      if (nextTab === "lyrics") requestAnimationFrame(() => syncActiveLyricDom(true));
+      return;
+    }
+
+    const lyricLineBtn = e.target.closest("[data-lyric-ms]");
+    if (lyricLineBtn) {
+      e.stopPropagation();
+      const ms = Number(lyricLineBtn.dataset.lyricMs);
+      if (Number.isFinite(ms) && ms >= 0) {
+        const targetSec = ms / 1000;
+        state.musicCurTime = targetSec;
+        const aud = document.getElementById("sp-music-audio");
+        if (aud && aud.src) {
+          try { aud.currentTime = targetSec; } catch (_) {}
+          if (state.musicPaused) {
+            state.musicPaused = false;
+            syncMusicElementState();
+          }
+        }
+        updateMusicProgressDom();
+        syncActiveLyricDom(true);
+      }
+      return;
+    }
+
     const plTarget = e.target.closest('[data-open-kind="ytm-playlist"]');
     if (plTarget) {
       e.stopPropagation();
@@ -4122,6 +5281,10 @@
         const src = openTarget.dataset.openFrom || "";
         if (src === "playlist" && state.ytmPlaylistView && state.ytmPlaylistView.data && Array.isArray(state.ytmPlaylistView.data.tracks) && state.ytmPlaylistView.data.tracks.length) {
           state.musicQueue = state.ytmPlaylistView.data.tracks.slice();
+          return openMedia(openTarget.dataset.openId, "music", { fromQueue: true });
+        }
+        if (src === "artist" && state.ytmArtistView && state.ytmArtistView.data && Array.isArray(state.ytmArtistView.data.tracks) && state.ytmArtistView.data.tracks.length) {
+          state.musicQueue = state.ytmArtistView.data.tracks.slice();
           return openMedia(openTarget.dataset.openId, "music", { fromQueue: true });
         }
         if (src === "queue") {
@@ -4453,6 +5616,7 @@
         return renderContent(true);
       }
       if (act === "minimize-music") {
+        state.autoMinimizedMusic = null;
         state.playerOpen = false;
         state.theater = false;
         document.body.classList.remove("theater");
@@ -4461,15 +5625,16 @@
       }
       if (act === "close-player") {
         if (state.playerKind === "music") {
+          state.autoMinimizedMusic = null;
           state.playerOpen = false;
           return renderAll(false);
         }
         if (state.playingVideo) state.lastClosedVideo = state.playingVideo;
+        state.autoMinimizedVideo = null;
         destroyLiveVideo(true);
         state.playingVideo = null;
         state.liveStream = null;
-        state.liveChatOpen = false;
-        document.body.classList.remove("live-chat-open");
+        closeActiveLiveChat();
         state.playerOpen = false;
         state.theater = false;
         document.body.classList.remove("theater");
@@ -4501,6 +5666,51 @@
       if (act === "reload-ytm-library") return ensureYtmLibrary(true);
       if (act === "reload-ytm-history") return ensureYtmHistory(true);
       if (act === "submit-ytm-search") return searchYtm(state.searchQuery);
+      if (act === "toggle-ytm-lyrics") {
+        state.ytmRightTab = state.ytmRightTab === "lyrics" ? "queue" : "lyrics";
+        if (state.ytmRightTab === "lyrics" && state.playingMusic) {
+          ensureYtmLyrics(state.playingMusic, false);
+        }
+        renderContent(false);
+        if (state.ytmRightTab === "lyrics") requestAnimationFrame(() => syncActiveLyricDom(true));
+        return;
+      }
+      if (act === "reload-ytm-lyrics") {
+        if (state.playingMusic) ensureYtmLyrics(state.playingMusic, true);
+        return;
+      }
+      if (act === "close-ytm-artist") {
+        const reopenPlayer = Boolean(state.ytmArtistView && state.ytmArtistView.fromPlayer && state.playingMusic && state.musicActive);
+        state.ytmArtistView = null;
+        if (reopenPlayer) {
+          state.playerKind = "music";
+          state.playerOpen = true;
+          return renderAll(false);
+        }
+        return renderContent(true);
+      }
+      if (act === "play-ytm-artist" && state.ytmArtistView && state.ytmArtistView.data) {
+        const aTracks = state.ytmArtistView.data.tracks || [];
+        if (aTracks.length) {
+          state.musicQueue = aTracks.slice();
+          return resolveAndPlayMusic(aTracks[0], { fromQueue: true });
+        }
+        return;
+      }
+      if (act === "shuffle-ytm-artist" && state.ytmArtistView && state.ytmArtistView.data) {
+        const aTracks = (state.ytmArtistView.data.tracks || []).slice();
+        if (aTracks.length) {
+          for (let i = aTracks.length - 1; i > 0; i -= 1) {
+            const j = Math.floor(Math.random() * (i + 1));
+            const tmp = aTracks[i];
+            aTracks[i] = aTracks[j];
+            aTracks[j] = tmp;
+          }
+          state.musicQueue = aTracks;
+          return resolveAndPlayMusic(aTracks[0], { fromQueue: true });
+        }
+        return;
+      }
       if (act === "close-ytm-playlist") {
         state.ytmPlaylistView = null;
         return renderContent(true);
@@ -4553,6 +5763,49 @@
       if (act === "reload-live") {
         return ensureLiveFeed(true);
       }
+      if (act === "reload-kick-cats") {
+        return ensureKickCategories(state.searchQuery, true);
+      }
+      if (act === "reload-kick-cat" && state.kickCategoryView) {
+        return openKickCategory(
+          state.kickCategoryView.slug,
+          state.kickCategoryView.name,
+          state.kickCategoryView.lang || "ES",
+          state.kickCategoryView.fromPlayer
+        );
+      }
+      if (act === "close-kick-cat") {
+        const reopenKickPlayer = Boolean(
+          state.kickCategoryView &&
+          state.kickCategoryView.fromPlayer &&
+          state.playingVideo &&
+          state.playingVideo.kind === "kick"
+        );
+        const reopenKickChat = Boolean(reopenKickPlayer && state.kickCategoryView.fromPlayerChat);
+        state.kickCategoryView = null;
+        if (reopenKickPlayer) {
+          state.activeDeck = "video";
+          state.playerKind = "kick";
+          state.playerOpen = true;
+          state.liveChatOpen = reopenKickChat;
+          document.body.classList.toggle("live-chat-open", reopenKickChat);
+          renderAll(false);
+          if (reopenKickChat && state.playingVideo) {
+            hydrateAndConnectLiveChat(
+              "kick",
+              state.playingVideo.login || state.playingVideo.id,
+              state.playingVideo.chatroomId || null
+            );
+          }
+          return;
+        }
+        if (state.subtab === "Categorías") {
+          ensureKickCategories(state.searchQuery, false);
+        } else {
+          ensureLiveFeed(false);
+        }
+        return renderContent(true);
+      }
       if (act === "retry-live-stream" && state.playingVideo) {
         if (state.playerKind === "video" || state.playerKind === "youtube") {
           state.ytFatalRetried = false;
@@ -4565,27 +5818,70 @@
       }
       if (act === "seek-live-edge") {
         const vid = document.getElementById("sp-live-video");
+        const aud = document.getElementById("sp-yt-audio");
         if (vid) {
+          let targetEdge = null;
           if (hlsInstance && hlsInstance.liveSyncPosition) {
-            vid.currentTime = hlsInstance.liveSyncPosition;
+            targetEdge = hlsInstance.liveSyncPosition;
           } else if (vid.seekable && vid.seekable.length) {
-            vid.currentTime = vid.seekable.end(vid.seekable.length - 1);
+            targetEdge = Math.max(0, vid.seekable.end(vid.seekable.length - 1) - 1.5);
+          }
+          if (targetEdge !== null) {
+            try { vid.currentTime = targetEdge; } catch (_) {}
+            if (aud && (aud.src || hlsAudioInstance)) {
+              try { aud.currentTime = targetEdge; } catch (_) {}
+            }
           }
           state.paused = false;
           vid.play().catch(() => {});
           syncVideoElementState();
+          updateYtTimeDom();
         }
+        return;
+      }
+      if (act === "tickets-reload") {
+        return ensureTicketsLoaded(true, true);
+      }
+      if (act === "tickets-cancel-edit") {
+        state.tickets.editingId = "";
+        state.tickets.draft = {
+          title: "",
+          description: "",
+          kind: "bug",
+          platform: state.ticketsLastPlat || "General",
+          priority: "normal",
+        };
+        return renderContent(false);
+      }
+      if (act === "tickets-clear-resolved") {
+        const cur = state.tickets.items || [];
+        const deletedIds = cur.filter((x) => x.status === "resolved").map((x) => x.id);
+        const remaining = cur.filter((x) => x.status !== "resolved");
+        return persistTicketsList(remaining, deletedIds);
+      }
+      if (act === "tickets-copy-prompt") {
+        const msg = "Lee el apartado de tickets en SwiftPlay-v2/TICKETS.md y resuelve los tickets pendientes.";
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(msg).catch(() => {});
+        }
+        state.tickets.copiedPrompt = true;
+        renderContent(false);
+        setTimeout(() => {
+          state.tickets.copiedPrompt = false;
+          if (state.platform === "tickets" && !state.playerOpen) renderContent(false);
+        }, 1600);
         return;
       }
       if (act === "clear-search") {
         state.searchQuery = "";
         state.searchSuggest = [];
+        state.searchSuggestCats = [];
         renderTopBar();
         if (state.platform === "youtube") {
           state.ytSearch = { query: "", loading: false, error: "", videos: [], channels: [], reqSeq: state.ytSearch.reqSeq };
           renderContent(true);
         } else if (state.platform === "ytmusic") {
-          state.ytmSearch = { query: "", loading: false, error: "", tracks: [], collections: [], reqSeq: state.ytmSearch.reqSeq };
+          state.ytmSearch = { query: "", loading: false, error: "", tracks: [], collections: [], artists: [], reqSeq: state.ytmSearch.reqSeq };
           renderContent(true);
         } else {
           ensureLiveFeed(true);
@@ -4652,14 +5948,12 @@
         return ensureLiveFeed(true);
       }
       if (act === "reopen-pip") {
-        if (!state.playingVideo) return;
-        state.playerKind = state.playingVideo.kind;
-        state.playerOpen = true;
-        return renderAll(false);
+        return expandMiniPipToPlayer();
       }
       if (act === "stop-pip") {
         saveYtPlaybackProgress(true);
         if (state.playingVideo) state.lastClosedVideo = state.playingVideo;
+        state.autoMinimizedVideo = null;
         destroyLiveVideo(true);
         state.playingVideo = null;
         state.liveStream = null;
@@ -4922,15 +6216,64 @@
       const val = Number(e.target.value);
       state.videoProgress = val;
       e.target.style.setProperty("--range-pct", `${(val / 10).toFixed(1)}%`);
-      if (state.ytDurSec > 0) {
+      const vid = document.getElementById("sp-live-video");
+      const aud = document.getElementById("sp-yt-audio");
+      if (isCurrentVideoLive()) {
+        if (vid) {
+          const win = getLiveSeekWindow(vid);
+          if (win.span >= 2) {
+            const targetT = val >= 992
+              ? (win.syncEdge || Math.max(win.start, win.end - 1.5))
+              : (win.start + (val / 1000) * win.span);
+            try { vid.currentTime = targetT; } catch (_) {}
+            if (aud && (aud.src || hlsAudioInstance)) {
+              try { aud.currentTime = targetT; } catch (_) {}
+            }
+            updateYtTimeDom();
+          }
+        }
+      } else if (state.ytDurSec > 0) {
         const targetT = (val / 1000) * state.ytDurSec;
         state.ytCurTime = targetT;
-        const vid = document.getElementById("sp-live-video");
-        const aud = document.getElementById("sp-yt-audio");
         if (vid) try { vid.currentTime = targetT; } catch (_) {}
         if (aud && aud.src) try { aud.currentTime = targetT; } catch (_) {}
         updateYtTimeDom();
       }
+    }
+    if (e.target.closest("#tickets-form")) {
+      const f = e.target.closest("#tickets-form");
+      const titleEl = f.querySelector("#tk-title-input");
+      const descEl = f.querySelector("#tk-desc-input");
+      const platEl = f.querySelector("#tk-plat-select");
+      const prioEl = f.querySelector("#tk-prio-select");
+      const kindEl = f.querySelector('input[name="kind"]:checked');
+      state.tickets.draft = {
+        title: titleEl ? titleEl.value : "",
+        description: descEl ? descEl.value : "",
+        platform: platEl ? platEl.value : "General",
+        priority: prioEl ? prioEl.value : "normal",
+        kind: kindEl ? kindEl.value : "bug",
+      };
+      if (e.target.name === "kind") {
+        f.querySelectorAll(".tk-radio-pill").forEach((lbl) => {
+          const r = lbl.querySelector('input[type="radio"]');
+          lbl.classList.toggle("selected", Boolean(r && r.checked));
+        });
+      }
+      return;
+    }
+    if (e.target.id === "tk-filter-search") {
+      const pos = e.target.selectionStart;
+      state.tickets.search = e.target.value;
+      renderContent(false);
+      const nextInp = document.getElementById("tk-filter-search");
+      if (nextInp) {
+        nextInp.focus();
+        if (typeof pos === "number") {
+          try { nextInp.setSelectionRange(pos, pos); } catch (_) {}
+        }
+      }
+      return;
     }
     if (e.target.dataset.seek === "music") {
       const val = Number(e.target.value);
@@ -4949,6 +6292,67 @@
   });
 
   document.addEventListener("submit", (e) => {
+    if (e.target && e.target.id === "tickets-form") {
+      e.preventDefault();
+      const titleEl = document.getElementById("tk-title-input");
+      const descEl = document.getElementById("tk-desc-input");
+      const platEl = document.getElementById("tk-plat-select");
+      const prioEl = document.getElementById("tk-prio-select");
+      const kindEl = e.target.querySelector('input[name="kind"]:checked');
+
+      const title = ((titleEl && titleEl.value) || "").trim();
+      const description = ((descEl && descEl.value) || "").trim();
+      if (!title) {
+        if (titleEl) titleEl.focus();
+        return;
+      }
+      const platform = (platEl && platEl.value) || "General";
+      const priority = (prioEl && prioEl.value) || "normal";
+      const kind = (kindEl && kindEl.value) || "bug";
+      const curList = Array.isArray(state.tickets.items) ? state.tickets.items.slice() : [];
+      const stamp = formatNowTicketStamp();
+      const nowMs = Date.now();
+
+      if (state.tickets.editingId) {
+        const idx = curList.findIndex((x) => x.id === state.tickets.editingId);
+        if (idx >= 0) {
+          curList[idx] = {
+            ...curList[idx],
+            title,
+            description,
+            platform,
+            priority,
+            kind,
+            updated_at_ms: nowMs,
+          };
+        }
+        state.tickets.editingId = "";
+      } else {
+        curList.unshift({
+          id: nextTicketId(curList),
+          title,
+          description,
+          kind,
+          platform,
+          priority,
+          status: "pending",
+          author: (state.tickets && state.tickets.authorName) || "",
+          created_at: stamp,
+          resolved_at: "",
+          updated_at_ms: nowMs,
+        });
+      }
+
+      state.tickets.draft = {
+        title: "",
+        description: "",
+        kind: "bug",
+        platform: state.ticketsLastPlat || platform || "General",
+        priority: "normal",
+      };
+      persistTicketsList(curList);
+      return;
+    }
     if (e.target && (e.target.id === "web-top-form" || e.target.id === "web-home-form")) {
       e.preventDefault();
       const inp = e.target.querySelector("input");
@@ -5023,6 +6427,7 @@
       if (state.theater) return toggleTheater();
       if (state.playerOpen) {
         if (state.playerKind === "music") {
+          state.autoMinimizedMusic = null;
           state.playerOpen = false;
           return renderAll(false);
         }
@@ -5064,11 +6469,11 @@
       showVideoHud(state.muted ? "🔇 Silenciado" : `🔊 ${state.volume}%`);
       return;
     }
-    if ((e.key === "ArrowLeft" || e.key.toLowerCase() === "j") && state.playingVideo && state.playerKind !== "music" && !state.playingVideo.live) {
+    if ((e.key === "ArrowLeft" || e.key.toLowerCase() === "j") && state.playingVideo && state.playerKind !== "music") {
       e.preventDefault();
       return seekVideoBy(e.key === "ArrowLeft" ? -5 : -10);
     }
-    if ((e.key === "ArrowRight" || e.key.toLowerCase() === "l") && state.playingVideo && state.playerKind !== "music" && !state.playingVideo.live) {
+    if ((e.key === "ArrowRight" || e.key.toLowerCase() === "l") && state.playingVideo && state.playerKind !== "music") {
       e.preventDefault();
       return seekVideoBy(e.key === "ArrowRight" ? 5 : 10);
     }
@@ -5560,7 +6965,13 @@
       setTimeout(() => { if (splashEl.parentNode) splashEl.remove(); }, 320);
     }
 
+    ensureTicketsLoaded(false);
     pollAppMetrics(true);
+    setInterval(() => {
+      if (!document.hidden && state.playingVideo && isCurrentVideoLive()) {
+        updateYtTimeDom();
+      }
+    }, 1000);
     setInterval(pollAppMetrics, 4000);
     setInterval(pollFavoritesLive, 90000);
     setTimeout(pollUpdateReady, 2000);

@@ -112,6 +112,8 @@ pub struct LiveChannelItem {
     pub title: String,
     pub author: String,
     pub game: String,
+    #[serde(default)]
+    pub game_slug: String,
     pub viewers: u64,
     pub is_live: bool,
     pub thumb_url: String,
@@ -123,12 +125,31 @@ pub struct LiveChannelItem {
     pub bio: String,
     pub chatroom_id: Option<u64>,
     pub playback_url: Option<String>,
+    #[serde(default)]
+    pub started_at_unix: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KickCategoryItem {
+    pub id: u64,
+    pub slug: String,
+    pub name: String,
+    pub viewers: u64,
+    #[serde(default)]
+    pub livestream_count: u64,
+    pub banner_url: String,
+    #[serde(default)]
+    pub parent_name: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResponse {
     pub streams: Vec<LiveChannelItem>,
     pub channels: Vec<LiveChannelItem>,
+    #[serde(default)]
+    pub categories: Vec<KickCategoryItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +170,8 @@ pub struct ResolvedLiveStream {
     pub title: String,
     pub author: String,
     pub game: String,
+    #[serde(default)]
+    pub game_slug: String,
     pub viewers: u64,
     pub thumb_url: String,
     pub avatar_url: String,
@@ -156,7 +179,58 @@ pub struct ResolvedLiveStream {
     pub proxy_url: String,
     pub selected_label: String,
     pub is_audio_only: bool,
+    #[serde(default)]
+    pub started_at_unix: Option<u64>,
     pub variants: Vec<StreamVariant>,
+}
+
+pub fn parse_utc_timestamp_unix(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.len() < 19 {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: i64 = s.get(5..7)?.parse().ok()?;
+    let day: i64 = s.get(8..10)?.parse().ok()?;
+    let hour: i64 = s.get(11..13)?.parse().ok()?;
+    let min: i64 = s.get(14..16)?.parse().ok()?;
+    let sec: i64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+    // Howard Hinnant's civil-to-days algorithm (days since 1970-01-01 UTC)
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let mut unix = days * 86400 + hour * 3600 + min * 60 + sec;
+
+    let tail = &s[19..];
+    if let Some(off_pos) = tail.find(['+', '-']) {
+        let sign: i64 = if &tail[off_pos..off_pos + 1] == "+" { 1 } else { -1 };
+        let rest = &tail[off_pos + 1..];
+        let oh: i64 = rest.get(0..2).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let om: i64 = if rest.as_bytes().get(2) == Some(&b':') {
+            rest.get(3..5).and_then(|v| v.parse().ok()).unwrap_or(0)
+        } else {
+            rest.get(2..4).and_then(|v| v.parse().ok()).unwrap_or(0)
+        };
+        unix -= sign * (oh * 3600 + om * 60);
+    }
+
+    if unix > 0 {
+        Some(unix as u64)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -538,7 +612,7 @@ async fn handle_conn(mut stream: TcpStream, port: u16) {
             rq.send()
         };
 
-        if up_url.contains("c=IOS") {
+        if up_url.contains("c=IOS") || up_url.contains("googlevideo.com/videoplayback") {
             if method == "HEAD" {
                 let Ok(probe) = send_upstream(&up_url, &up_headers, Some("bytes=0-0".to_string())).await else {
                     let _ = write_response(&mut stream, 502, "text/plain", b"Upstream probe error").await;
@@ -767,9 +841,6 @@ async fn handle_conn(mut stream: TcpStream, port: u16) {
 
     if path == "/m3u8" {
         PROXY_ACTIVE.store(true, Ordering::Relaxed);
-    } else if !PROXY_ACTIVE.load(Ordering::Relaxed) && path == "/seg" {
-        let _ = write_response(&mut stream, 410, "text/plain", b"Stopped").await;
-        return;
     }
 
     let mut req = if path == "/seg" {

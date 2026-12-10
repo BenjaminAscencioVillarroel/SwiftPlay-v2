@@ -9,7 +9,8 @@ use tokio::sync::Notify;
 
 use crate::hls_proxy::{
     ensure_proxy_started, extract_attr, extract_attr_unquoted, make_proxy_m3u8_url,
-    parse_hls_master, register_media_url, register_virtual_master, shared_http,
+    parse_hls_master, parse_utc_timestamp_unix, register_media_url, register_virtual_master,
+    shared_http,
 };
 use crate::yt_auth::{build_innertube_headers, extract_text_val, TempCookieGuard};
 
@@ -102,6 +103,8 @@ pub struct YtResolvedMedia {
     pub channel_id: String,
     pub is_live: bool,
     pub duration_sec: u32,
+    #[serde(default)]
+    pub started_at_unix: Option<u64>,
     pub audio_proxy_url: Option<String>,
     pub hls_proxy_url: Option<String>,
     pub selected_label: String,
@@ -1241,19 +1244,59 @@ fn find_bin_tool(names: &[&str]) -> Option<PathBuf> {
     None
 }
 
+fn find_on_system_path(names: &[&str]) -> Option<PathBuf> {
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            for nm in names {
+                let cand = dir.join(nm);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn find_ytdlp_exe() -> Option<PathBuf> {
-    find_bin_tool(&["yt-dlp.exe"]).or_else(|| Some(PathBuf::from("yt-dlp")))
+    if let Some(p) = find_bin_tool(&["yt-dlp.exe"]) {
+        return Some(p);
+    }
+    if let Some(p) = find_on_system_path(&["yt-dlp.exe", "yt-dlp"]) {
+        return Some(p);
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        let py_root = local.join("Programs").join("Python");
+        if let Ok(entries) = std::fs::read_dir(py_root) {
+            for ent in entries.flatten() {
+                let cand = ent.path().join("Scripts").join("yt-dlp.exe");
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    Some(PathBuf::from("yt-dlp"))
 }
 
 fn find_js_runtime_arg() -> Option<(String, String)> {
     if let Some(p) = find_bin_tool(&["qjs.exe"]) {
         return Some(("quickjs".to_string(), p.display().to_string()));
     }
-    if let Some(p) = find_bin_tool(&["deno.exe"]) {
+    if let Some(p) = find_bin_tool(&["deno.exe"]).or_else(|| find_on_system_path(&["deno.exe"])) {
         return Some(("deno".to_string(), p.display().to_string()));
     }
-    if let Some(p) = find_bin_tool(&["node.exe"]) {
+    if let Some(p) = find_bin_tool(&["node.exe"]).or_else(|| find_on_system_path(&["node.exe"])) {
         return Some(("node".to_string(), p.display().to_string()));
+    }
+    for fixed in [
+        r"C:\Program Files\nodejs\node.exe",
+        r"C:\Program Files (x86)\nodejs\node.exe",
+    ] {
+        let p = PathBuf::from(fixed);
+        if p.is_file() {
+            return Some(("node".to_string(), p.display().to_string()));
+        }
     }
     None
 }
@@ -1387,13 +1430,14 @@ def get_ydl(clients_tuple, cfile):
     ydl = ydl_pool.get(key)
     if ydl is None:
         opts = dict(base_opts)
-        skip = ["initial_data"]
-        opts["extractor_args"] = {
-            "youtube": {
-                "player_client": list(clients_tuple),
-                "player_skip": skip,
+        if clients_tuple:
+            skip = ["initial_data"]
+            opts["extractor_args"] = {
+                "youtube": {
+                    "player_client": list(clients_tuple),
+                    "player_skip": skip,
+                }
             }
-        }
         if use_auth:
             opts["cookiefile"] = cfile
         ydl = yt_dlp.YoutubeDL(opts)
@@ -1432,7 +1476,7 @@ for line in sys.stdin:
                 ydl_pool.pop(k, None)
             last_ck_hash = ck_hash
 
-        plans = [("tv",), ("web_safari",)] if mode == "audio" else [("web_safari",), ("tv", "web")]
+        plans = [(), ("tv",), ("web_safari",)] if mode == "audio" else [(), ("web_safari",), ("tv", "web")]
         clean = {}
         last_exc = None
         for clients_tuple in plans:
@@ -1600,39 +1644,14 @@ fn fnv1a_64_hex(data: &[u8]) -> String {
     format!("{h:016x}")
 }
 
-pub(crate) fn run_ytdlp_dump(
+fn run_ytdlp_cli_once(
     ytdlp: &PathBuf,
     url: &str,
-    use_cookies: bool,
-    audio_only: bool,
+    cookie_str: Option<&str>,
+    clients_arg: Option<&str>,
 ) -> Result<Value, String> {
     use std::io::Read;
     use std::process::Stdio;
-
-    let ck_hash = if use_cookies {
-        crate::yt_auth::load_session_cookies()
-            .map(|c| fnv1a_64_hex(c.as_bytes()))
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let cookie_guard = if use_cookies {
-        TempCookieGuard::from_session()
-    } else {
-        None
-    };
-    let cookie_str = cookie_guard
-        .as_ref()
-        .and_then(|cg| cg.path())
-        .map(|p| p.display().to_string());
-
-    if let Some(py_res) = try_warm_python_worker(url, cookie_str.as_deref(), &ck_hash, audio_only) {
-        match py_res {
-            Ok(v) if has_playable_formats(&v, audio_only) => return Ok(v),
-            Err(e) => return Err(e),
-            Ok(_) => {}
-        }
-    }
 
     let mut cmd = Command::new(ytdlp);
     #[cfg(target_os = "windows")]
@@ -1644,11 +1663,6 @@ pub(crate) fn run_ytdlp_dump(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let clients_arg = if audio_only {
-        "youtube:player_client=tv,web_safari;player_skip=initial_data"
-    } else {
-        "youtube:player_client=web_safari,tv;player_skip=initial_data"
-    };
     let cache_dir = ytdlp_cache_dir();
     cmd.args([
         "--dump-single-json",
@@ -1660,11 +1674,14 @@ pub(crate) fn run_ytdlp_dump(
         "--cache-dir",
     ]);
     cmd.arg(&cache_dir);
-    cmd.args(["--extractor-args", clients_arg, "--socket-timeout", "8"]);
+    if let Some(ca) = clients_arg {
+        cmd.args(["--extractor-args", ca]);
+    }
+    cmd.args(["--socket-timeout", "8"]);
     if let Some((jn, jp)) = find_js_runtime_arg() {
         cmd.arg("--js-runtimes").arg(format!("{jn}:{jp}"));
     }
-    if let Some(ref cp) = cookie_str {
+    if let Some(cp) = cookie_str {
         cmd.arg("--cookies").arg(cp);
     }
     cmd.arg(url);
@@ -1726,6 +1743,51 @@ pub(crate) fn run_ytdlp_dump(
         "No se pudo obtener el stream de YouTube: {}",
         err.lines().last().unwrap_or("error desconocido")
     ))
+}
+
+pub(crate) fn run_ytdlp_dump(
+    ytdlp: &PathBuf,
+    url: &str,
+    use_cookies: bool,
+    audio_only: bool,
+) -> Result<Value, String> {
+    let ck_hash = if use_cookies {
+        crate::yt_auth::load_session_cookies()
+            .map(|c| fnv1a_64_hex(c.as_bytes()))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let cookie_guard = if use_cookies {
+        TempCookieGuard::from_session()
+    } else {
+        None
+    };
+    let cookie_str = cookie_guard
+        .as_ref()
+        .and_then(|cg| cg.path())
+        .map(|p| p.display().to_string());
+
+    if let Some(py_res) = try_warm_python_worker(url, cookie_str.as_deref(), &ck_hash, audio_only) {
+        match py_res {
+            Ok(v) if has_playable_formats(&v, audio_only) => return Ok(v),
+            Err(e) => return Err(e),
+            Ok(_) => {}
+        }
+    }
+
+    // Try default yt-dlp client pipeline first (works with modern JS runtime challenge solver for VOD, Live & Music)
+    match run_ytdlp_cli_once(ytdlp, url, cookie_str.as_deref(), None) {
+        Ok(v) if has_playable_formats(&v, audio_only) => return Ok(v),
+        _ => {}
+    }
+
+    let clients_arg = if audio_only {
+        "youtube:player_client=tv,web_safari;player_skip=initial_data"
+    } else {
+        "youtube:player_client=web_safari,tv;player_skip=initial_data"
+    };
+    run_ytdlp_cli_once(ytdlp, url, cookie_str.as_deref(), Some(clients_arg))
 }
 
 pub(crate) fn has_playable_formats(info: &Value, audio_only: bool) -> bool {
@@ -1830,6 +1892,7 @@ fn extract_headers_vec(obj: &Value) -> Vec<(String, String)> {
 static YT_STREAM_CACHE: OnceLock<Mutex<HashMap<String, (Instant, YtResolvedMedia)>>> = OnceLock::new();
 static YT_VISITOR_DATA: OnceLock<tokio::sync::RwLock<Option<(Instant, String)>>> = OnceLock::new();
 static VISIONOS_GATED_UNTIL: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+static VISIONOS_BOT_STREAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub(crate) fn is_visionos_gated() -> bool {
     let slot = VISIONOS_GATED_UNTIL.get_or_init(|| Mutex::new(None));
@@ -1841,10 +1904,24 @@ pub(crate) fn is_visionos_gated() -> bool {
     false
 }
 
-pub(crate) fn mark_visionos_gated() {
-    let slot = VISIONOS_GATED_UNTIL.get_or_init(|| Mutex::new(None));
-    if let Ok(mut guard) = slot.lock() {
-        *guard = Some(Instant::now() + Duration::from_secs(600));
+pub(crate) fn note_visionos_ok() {
+    VISIONOS_BOT_STREAK.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn note_visionos_login_required(reason: &str) {
+    let r_low = reason.to_ascii_lowercase();
+    let looks_like_bot_gate = r_low.contains("not a bot")
+        || r_low.contains("no eres un bot")
+        || r_low.contains("confirm you");
+    if !looks_like_bot_gate {
+        return;
+    }
+    let streak = VISIONOS_BOT_STREAK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if streak >= 3 {
+        let slot = VISIONOS_GATED_UNTIL.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(Instant::now() + Duration::from_secs(300));
+        }
     }
 }
 
@@ -1945,11 +2022,16 @@ async fn try_resolve_visionos_hls(
             .and_then(|v| v.as_str())
             .unwrap_or("");
         if status == "OK" {
+            note_visionos_ok();
             data_opt = Some(d);
             break;
         }
         if status == "LOGIN_REQUIRED" {
-            mark_visionos_gated();
+            let reason = d
+                .pointer("/playabilityStatus/reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            note_visionos_login_required(reason);
             return None;
         }
         if attempt == 0 {
@@ -1968,7 +2050,15 @@ async fn try_resolve_visionos_hls(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())?;
     let vd = d.get("videoDetails").unwrap_or(&Value::Null);
-    let is_live = vd.get("isLive").and_then(|v| v.as_bool()).unwrap_or(false);
+    let is_live_now = d
+        .pointer("/microformat/playerMicroformatRenderer/liveBroadcastDetails/isLiveNow")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let is_live = vd.get("isLive").and_then(|v| v.as_bool()).unwrap_or(false) || is_live_now;
+    let started_at_unix = d
+        .pointer("/microformat/playerMicroformatRenderer/liveBroadcastDetails/startTimestamp")
+        .and_then(|v| v.as_str())
+        .and_then(parse_utc_timestamp_unix);
     let duration_sec = vd
         .get("lengthSeconds")
         .and_then(|v| {
@@ -1977,7 +2067,7 @@ async fn try_resolve_visionos_hls(
                 .or_else(|| v.as_u64().map(|n| n as u32))
         })
         .unwrap_or(0);
-    if is_live || duration_sec == 0 {
+    if !is_live && duration_sec == 0 {
         return None;
     }
 
@@ -2183,8 +2273,9 @@ async fn try_resolve_visionos_hls(
         title,
         author,
         channel_id,
-        is_live: false,
-        duration_sec,
+        is_live,
+        duration_sec: if is_live { 0 } else { duration_sec },
+        started_at_unix,
         audio_proxy_url: None,
         hls_proxy_url: Some(chosen.proxy_url.clone()),
         selected_label: chosen.label,
@@ -2204,7 +2295,10 @@ fn yt_inflight() -> &'static tokio::sync::Mutex<HashMap<String, Arc<Notify>>> {
 fn get_cached_yt_media(key: &str) -> Option<YtResolvedMedia> {
     let mut guard = yt_stream_cache().lock().ok()?;
     let now = Instant::now();
-    guard.retain(|_, (ts, _)| now.duration_since(*ts) < Duration::from_secs(900));
+    guard.retain(|_, (ts, m)| {
+        let ttl = if m.is_live { 45 } else { 900 };
+        now.duration_since(*ts) < Duration::from_secs(ttl)
+    });
     guard.get(key).map(|(_, media)| media.clone())
 }
 
@@ -2372,6 +2466,13 @@ async fn yt_resolve_stream_uncached(
         .get("is_live")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let started_at_unix = info
+        .get("release_timestamp")
+        .and_then(|v| v.as_u64())
+        .or_else(|| {
+            info.get("start_time")
+                .and_then(|v| v.as_u64())
+        });
     let duration_sec = info.get("duration").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
     let formats = info
         .get("formats")
@@ -2426,6 +2527,7 @@ async fn yt_resolve_stream_uncached(
                         channel_id,
                         is_live: true,
                         duration_sec: 0,
+                        started_at_unix,
                         audio_proxy_url: None,
                         hls_proxy_url: Some(proxy_u.clone()),
                         selected_label: "Auto".to_string(),
@@ -2497,6 +2599,7 @@ async fn yt_resolve_stream_uncached(
             channel_id,
             is_live: true,
             duration_sec: 0,
+            started_at_unix,
             audio_proxy_url: live_audio_proxy,
             hls_proxy_url: Some(chosen.proxy_url.clone()),
             selected_label: chosen.label.clone(),
@@ -2615,6 +2718,7 @@ async fn yt_resolve_stream_uncached(
             channel_id,
             is_live: false,
             duration_sec,
+            started_at_unix: None,
             audio_proxy_url: None,
             hls_proxy_url: Some(chosen.proxy_url.clone()),
             selected_label: chosen.label,
@@ -2741,6 +2845,7 @@ async fn yt_resolve_stream_uncached(
         channel_id,
         is_live: false,
         duration_sec,
+        started_at_unix: None,
         audio_proxy_url,
         hls_proxy_url: None,
         selected_label: chosen.label,
@@ -2859,6 +2964,71 @@ mod tests {
         assert!(is_short_video(180, "", "Clip #shorts", false));
         assert!(!is_short_video(45, "", "Directo rápido", true));
         assert!(!is_short_video(600, "", "Tutorial Rust", false));
+        assert!(parse_utc_timestamp_unix("2026-12-09 20:57:54").is_some());
+        assert!(parse_utc_timestamp_unix("2026-12-09T20:57:54Z").is_some());
+    }
+
+    #[tokio::test]
+    async fn test_youtube_live_stream_resolve() {
+        // Find an active live stream via YouTube search with live filter or general live query
+        let srch = yt_search("lofi hip hop radio live 24/7".into())
+            .await
+            .expect("yt_search live");
+        let live_item = srch
+            .videos
+            .iter()
+            .find(|v| v.is_live)
+            .expect("expected at least one active YouTube live stream in search");
+        let resolved = yt_resolve_stream(live_item.id.clone(), Some("720".into()))
+            .await
+            .expect("yt_resolve_stream live");
+        assert!(resolved.is_live, "resolved stream must have is_live=true");
+        assert!(!resolved.variants.is_empty(), "expected live variants");
+        let hls_url = resolved.hls_proxy_url.as_ref().expect("expected live hls_proxy_url");
+        let master_txt = shared_http()
+            .get(hls_url)
+            .send()
+            .await
+            .expect("fetch live master")
+            .text()
+            .await
+            .expect("live master text");
+        assert!(master_txt.contains("#EXTM3U"));
+        let sub_url = master_txt
+            .lines()
+            .find(|l| !l.is_empty() && !l.starts_with('#'))
+            .expect("live sub-playlist url");
+        let sub_txt = shared_http()
+            .get(sub_url)
+            .send()
+            .await
+            .expect("fetch live sub-playlist")
+            .text()
+            .await
+            .expect("live sub-playlist text");
+        assert!(sub_txt.contains("#EXTINF:"));
+        let last_seg = sub_txt
+            .lines()
+            .rev()
+            .find(|l| !l.is_empty() && !l.starts_with('#'))
+            .expect("live last segment");
+        let seg_bytes = shared_http()
+            .get(last_seg)
+            .send()
+            .await
+            .expect("fetch live segment")
+            .bytes()
+            .await
+            .expect("live segment bytes");
+        assert!(seg_bytes.len() > 10_000, "expected real >10KB live segment, got {}", seg_bytes.len());
+        println!(
+            "[TEST YT LIVE] id={} title='{}' variants={} started_at={:?} seg_bytes={}",
+            resolved.video_id,
+            resolved.title,
+            resolved.variants.len(),
+            resolved.started_at_unix,
+            seg_bytes.len()
+        );
     }
 
     #[test]

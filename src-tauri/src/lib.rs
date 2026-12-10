@@ -7,6 +7,7 @@ mod kick_service;
 mod live_chat;
 mod storage;
 mod sys_metrics;
+mod tickets;
 mod twitch_service;
 mod yt_auth;
 mod yt_service;
@@ -1074,7 +1075,7 @@ pub fn run() {
         win32::set_app_user_model_id(APP_USER_MODEL_ID);
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--js-flags=--max-old-space-size=256 --disable-features=msSmartScreenProtection,Translate,OptimizationHints,msEdgeShoppingAssist --disable-background-networking",
+            "--js-flags=--max-old-space-size=256 --disable-features=msSmartScreenProtection,Translate,OptimizationHints,msEdgeShoppingAssist --disable-background-networking --disable-background-timer-throttling --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required",
         );
     }
 
@@ -1170,7 +1171,6 @@ pub fn run() {
                         let app = window.app_handle();
                         if minimized {
                             for label in [
-                                "main",
                                 discord_webview::DISCORD_LABEL,
                                 gemini_webview::GEMINI_LABEL,
                             ] {
@@ -1226,6 +1226,9 @@ pub fn run() {
             open_external_url,
             storage::load_app_state,
             storage::save_app_state,
+            tickets::tickets_list,
+            tickets::tickets_sync,
+            tickets::tickets_save,
             twitch_service::twitch_get_streams,
             twitch_service::twitch_get_channels_status,
             twitch_service::twitch_search_channels,
@@ -1233,6 +1236,8 @@ pub fn run() {
             kick_service::kick_get_streams,
             kick_service::kick_get_channels_status,
             kick_service::kick_search_channels,
+            kick_service::kick_get_categories,
+            kick_service::kick_get_category_streams,
             kick_service::kick_resolve_stream,
             hls_proxy::hls_proxy_stop,
             live_chat::open_live_chat,
@@ -1254,6 +1259,8 @@ pub fn run() {
             ytm_service::ytm_get_history,
             ytm_service::ytm_get_radio,
             ytm_service::ytm_get_playlist,
+            ytm_service::ytm_get_artist,
+            ytm_service::ytm_get_lyrics,
             ytm_service::ytm_resolve_audio,
             discord_webview::discord_open,
             discord_webview::discord_set_bounds,
