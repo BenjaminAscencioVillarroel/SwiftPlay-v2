@@ -225,7 +225,12 @@
   let liveStreamReqSeq = 0;
   let audioCtx = null;
   const knownLiveState = { twitch: new Map(), kick: new Map() };
+  const liveOfflineStreak = { twitch: new Map(), kick: new Map() };
+  const lastLiveNotifiedAt = new Map();
+  const notifiedYtVideoIds = new Set();
+  const ytLastPublishedUnix = new Map();
   let favPollSeeded = false;
+  let favPollInFlight = false;
 
   function playSoftChime() {
     if (!state.notifySoundEnabled) return;
@@ -3183,6 +3188,7 @@
   }
 
   let stageClickTimer = null;
+  let musicCoverClickTimer = null;
 
   function expandMiniPipToPlayer() {
     if (!state.playingVideo) return;
@@ -6059,6 +6065,27 @@
       return;
     }
 
+    const bigCover = e.target.closest(".music-big-cover");
+    if (bigCover) {
+      if (e.detail >= 2) {
+        clearTimeout(musicCoverClickTimer);
+        musicCoverClickTimer = null;
+        state.autoMinimizedMusic = null;
+        state.playerOpen = false;
+        state.theater = false;
+        document.body.classList.remove("theater");
+        if (state.fullscreen) return setFullscreen(false);
+        return renderAll(false);
+      }
+      clearTimeout(musicCoverClickTimer);
+      musicCoverClickTimer = setTimeout(() => {
+        musicCoverClickTimer = null;
+        state.musicPaused = !state.musicPaused;
+        syncMusicElementState();
+      }, 220);
+      return;
+    }
+
     const barSlim = e.target.closest("#bar-slim");
     if (barSlim && !e.target.closest("button, input, .bar-pip-reopen")) {
       return toggleMusicPlayer();
@@ -6537,76 +6564,134 @@
   }
 
   async function pollFavoritesLive() {
-    if (!state.notifyFavLive) return;
+    if (!state.notifyFavLive || favPollInFlight) return;
     const twList = isServiceEnabled("twitch") ? Array.from(state.favorites.twitch) : [];
     const kkList = isServiceEnabled("kick") ? Array.from(state.favorites.kick) : [];
     const ytChList = isServiceEnabled("youtube") && Array.isArray(state.ytFavorites) ? state.ytFavorites : [];
     if (!twList.length && !kkList.length && !ytChList.length) return;
 
-    const checks = [];
-    if (twList.length) {
-      checks.push(
-        tauriInvoke("twitch_get_channels_status", { logins: twList })
-          .then((res) => ({ platform: "twitch", items: res || [] }))
-          .catch(() => null)
-      );
-    }
-    if (kkList.length) {
-      checks.push(
-        tauriInvoke("kick_get_channels_status", { slugs: kkList })
-          .then((res) => ({ platform: "kick", items: res || [] }))
-          .catch(() => null)
-      );
-    }
-    if (ytChList.length) {
-      checks.push(
-        tauriInvoke("yt_check_favorites_uploads", { channelIds: ytChList.map((c) => c.id) })
-          .then((res) => ({ platform: "youtube", items: res || [] }))
-          .catch(() => null)
-      );
-    }
+    favPollInFlight = true;
+    try {
+      const checks = [];
+      if (twList.length) {
+        checks.push(
+          tauriInvoke("twitch_get_channels_status", { logins: twList })
+            .then((res) => ({ platform: "twitch", items: res || [] }))
+            .catch(() => null)
+        );
+      }
+      if (kkList.length) {
+        checks.push(
+          tauriInvoke("kick_get_channels_status", { slugs: kkList })
+            .then((res) => ({ platform: "kick", items: res || [] }))
+            .catch(() => null)
+        );
+      }
+      if (ytChList.length) {
+        checks.push(
+          tauriInvoke("yt_check_favorites_uploads", { channelIds: ytChList.map((c) => c.id) })
+            .then((res) => ({ platform: "youtube", items: res || [] }))
+            .catch(() => null)
+        );
+      }
 
-    const batches = await Promise.all(checks);
-    let newlyLiveCount = 0;
-    let ytUpdatedState = false;
-    for (const batch of batches) {
-      if (!batch) continue;
-      if (batch.platform === "youtube") {
+      const batches = await Promise.all(checks);
+      let newlyLiveCount = 0;
+      let ytUpdatedState = false;
+      const nowMs = Date.now();
+      const nowSec = nowMs / 1000;
+      const LIVE_NOTIFY_COOLDOWN_MS = 30 * 60 * 1000;
+
+      for (const batch of batches) {
+        if (!batch) continue;
+        if (batch.platform === "youtube") {
+          for (const item of batch.items) {
+            const fav = state.ytFavorites.find((f) => f.id === item.channel_id);
+            if (!fav || !item.id) continue;
+            const pubUnix = Number(item.published_unix || 0);
+            const prevPubUnix = Number(ytLastPublishedUnix.get(fav.id) || 0);
+            const isRecent = pubUnix === 0 || (nowSec - pubUnix) < (7 * 86400);
+
+            if (!fav.last_video_id) {
+              fav.last_video_id = item.id;
+              if (pubUnix > 0) ytLastPublishedUnix.set(fav.id, pubUnix);
+              notifiedYtVideoIds.add(item.id);
+              ytUpdatedState = true;
+            } else if (!favPollSeeded) {
+              notifiedYtVideoIds.add(fav.last_video_id);
+              notifiedYtVideoIds.add(item.id);
+              if (fav.last_video_id !== item.id) {
+                fav.last_video_id = item.id;
+                ytUpdatedState = true;
+                if (isRecent) {
+                  newlyLiveCount += 1;
+                  state.alerts.add("youtube");
+                  showYtUploadToast(item);
+                }
+              }
+              if (pubUnix > prevPubUnix) ytLastPublishedUnix.set(fav.id, pubUnix);
+            } else if (fav.last_video_id !== item.id) {
+              const alreadyNotified = notifiedYtVideoIds.has(item.id);
+              const isOlderThanPrev = pubUnix > 0 && prevPubUnix > 0 && pubUnix < prevPubUnix;
+              notifiedYtVideoIds.add(item.id);
+              if (notifiedYtVideoIds.size > 400) {
+                const firstOld = notifiedYtVideoIds.values().next().value;
+                if (firstOld !== undefined) notifiedYtVideoIds.delete(firstOld);
+              }
+              if (!isOlderThanPrev) {
+                fav.last_video_id = item.id;
+                if (pubUnix > prevPubUnix) ytLastPublishedUnix.set(fav.id, pubUnix);
+                ytUpdatedState = true;
+                if (!alreadyNotified && isRecent) {
+                  newlyLiveCount += 1;
+                  state.alerts.add("youtube");
+                  showYtUploadToast(item);
+                }
+              }
+            } else if (pubUnix > prevPubUnix) {
+              ytLastPublishedUnix.set(fav.id, pubUnix);
+            }
+          }
+          continue;
+        }
+
+        const map = knownLiveState[batch.platform];
+        const offStreak = liveOfflineStreak[batch.platform];
         for (const item of batch.items) {
-          const fav = state.ytFavorites.find((f) => f.id === item.channel_id);
-          if (!fav) continue;
-          if (!fav.last_video_id) {
-            fav.last_video_id = item.id;
-            ytUpdatedState = true;
-          } else if (fav.last_video_id !== item.id) {
-            fav.last_video_id = item.id;
-            ytUpdatedState = true;
-            newlyLiveCount += 1;
-            state.alerts.add("youtube");
-            showYtUploadToast(item);
+          const key = String(item.login || "").toLowerCase();
+          if (!key) continue;
+          const prev = map.get(key);
+          const nowLive = Boolean(item.is_live);
+          const cooldownKey = `${batch.platform}:${key}`;
+          if (nowLive) {
+            offStreak.set(key, 0);
+            map.set(key, true);
+            const lastAt = Number(lastLiveNotifiedAt.get(cooldownKey) || 0);
+            if (favPollSeeded && prev === false && (nowMs - lastAt) >= LIVE_NOTIFY_COOLDOWN_MS) {
+              lastLiveNotifiedAt.set(cooldownKey, nowMs);
+              newlyLiveCount += 1;
+              state.alerts.add(batch.platform);
+              showToastNotification(item);
+            }
+          } else {
+            const streak = Number(offStreak.get(key) || 0) + 1;
+            offStreak.set(key, streak);
+            // Require 2 consecutive offline checks before marking offline so brief API hiccups never re-trigger notifications
+            if (!favPollSeeded || prev === undefined || streak >= 2) {
+              map.set(key, false);
+            }
           }
         }
-        continue;
       }
-      const map = knownLiveState[batch.platform];
-      for (const item of batch.items) {
-        const key = String(item.login || "").toLowerCase();
-        const prev = map.get(key);
-        const nowLive = Boolean(item.is_live);
-        map.set(key, nowLive);
-        if (favPollSeeded && prev === false && nowLive) {
-          newlyLiveCount += 1;
-          state.alerts.add(batch.platform);
-          showToastNotification(item);
-        }
+      if (ytUpdatedState) scheduleSaveState();
+      if (newlyLiveCount > 0) {
+        playSoftChime();
+        renderRail();
       }
+      favPollSeeded = true;
+    } finally {
+      favPollInFlight = false;
     }
-    if (ytUpdatedState) scheduleSaveState();
-    if (newlyLiveCount > 0) {
-      playSoftChime();
-      renderRail();
-    }
-    favPollSeeded = true;
   }
 
   async function bootstrapApp() {

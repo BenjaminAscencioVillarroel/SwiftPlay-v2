@@ -793,6 +793,36 @@ const DISCORD_INIT_SCRIPT: &str = r#"
       } catch (_) {}
     }, 4500);
 
+    // Capa 5: Evitar que al transmitir pantalla/ventana en Discord se capture el propio audio del canal de voz
+    try {
+      if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
+        const origGetDisplayMedia = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
+        const sup = typeof navigator.mediaDevices.getSupportedConstraints === 'function'
+          ? navigator.mediaDevices.getSupportedConstraints()
+          : {};
+        navigator.mediaDevices.getDisplayMedia = async function(constraints) {
+          let next = constraints;
+          try {
+            if (constraints && typeof constraints === 'object' && constraints.audio) {
+              const baseAudio = typeof constraints.audio === 'object' ? { ...constraints.audio } : {};
+              if (sup && sup.restrictOwnAudio && baseAudio.restrictOwnAudio === undefined) {
+                baseAudio.restrictOwnAudio = true;
+              }
+              next = { ...constraints, audio: baseAudio };
+            }
+          } catch (_) {}
+          try {
+            return await origGetDisplayMedia(next);
+          } catch (err) {
+            if (next !== constraints && err && (err.name === 'OverconstrainedError' || err.name === 'TypeError')) {
+              return await origGetDisplayMedia(constraints);
+            }
+            throw err;
+          }
+        };
+      }
+    } catch (_) {}
+
     window.addEventListener('keydown', function(e) {
       try {
         if (e.ctrlKey || e.altKey || e.metaKey) return;

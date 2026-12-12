@@ -987,7 +987,7 @@
                 </div>
                 <div class="vol-hud" id="music-vol-hud"></div>
                 <div class="music-cover-content">
-                  <div class="music-big-cover ${coverEnter ? "cover-enter" : ""} ${state.musicPaused ? "is-paused" : ""}" data-action="toggle-music-play" style="background:${esc(track.bg || "#2B1835")}">
+                  <div class="music-big-cover ${coverEnter ? "cover-enter" : ""} ${state.musicPaused ? "is-paused" : ""}" title="Clic: pausar/reanudar · Doble clic: minimizar" style="background:${esc(track.bg || "#2B1835")}">
                     <div class="music-cover-rings"></div>
                     ${bigImg}
                     ${SP.platformIconSvg("ytmusic", "rgba(255,255,255,0.45)", 96)}

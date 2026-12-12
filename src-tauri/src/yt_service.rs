@@ -29,6 +29,8 @@ pub struct YtVideoItem {
     pub is_live: bool,
     #[serde(default)]
     pub watched_pct: u32,
+    #[serde(default)]
+    pub published_unix: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -454,6 +456,7 @@ fn extract_innertube_videos(root: &Value, limit: usize, block_shelves: bool) -> 
                                     avatar_url: avatar,
                                     is_live,
                                     watched_pct,
+                                    published_unix: 0,
                                 });
                             }
                         }
@@ -618,6 +621,7 @@ fn extract_innertube_videos(root: &Value, limit: usize, block_shelves: bool) -> 
                                 avatar_url: avatar,
                                 is_live,
                                 watched_pct,
+                                published_unix: 0,
                             });
                         }
                     }
@@ -2891,6 +2895,7 @@ async fn fetch_channel_latest_rss(cid: String) -> Option<YtVideoItem> {
     }
     let xml = resp.text().await.ok()?;
     let mut pos = 0usize;
+    let mut best: Option<YtVideoItem> = None;
     while let Some(rel_start) = xml[pos..].find("<entry>") {
         let start = pos + rel_start;
         let Some(rel_end) = xml[start..].find("</entry>") else {
@@ -2910,11 +2915,12 @@ async fn fetch_channel_latest_rss(cid: String) -> Option<YtVideoItem> {
         let author = xml_tag_value(entry, "name");
         let pub_raw = xml_tag_value(entry, "published");
         let pub_short = pub_raw.get(..10).unwrap_or(&pub_raw).to_string();
-        return Some(YtVideoItem {
+        let pub_unix = parse_utc_timestamp_unix(&pub_raw).unwrap_or(0);
+        let candidate = YtVideoItem {
             id: vid.clone(),
             title,
             author: if author.is_empty() { "YouTube".into() } else { author },
-            channel_id: cid,
+            channel_id: cid.clone(),
             duration: String::new(),
             duration_sec: 0,
             views_text: "Subida reciente".to_string(),
@@ -2923,9 +2929,18 @@ async fn fetch_channel_latest_rss(cid: String) -> Option<YtVideoItem> {
             avatar_url: String::new(),
             is_live: false,
             watched_pct: 0,
-        });
+            published_unix: pub_unix,
+        };
+        match &best {
+            None => best = Some(candidate),
+            Some(cur) => {
+                if candidate.published_unix > cur.published_unix {
+                    best = Some(candidate);
+                }
+            }
+        }
     }
-    None
+    best
 }
 
 #[tauri::command]
