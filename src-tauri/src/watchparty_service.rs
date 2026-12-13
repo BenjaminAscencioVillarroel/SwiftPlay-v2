@@ -254,7 +254,9 @@ pub fn wp_connect(
                         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 
                         if let Ok(mut rt) = wp_state().lock() {
-                            if stop_flag.load(Ordering::SeqCst) {
+                            if stop_flag.load(Ordering::SeqCst)
+                                || WP_CONNECT_GEN.load(Ordering::SeqCst) != my_gen
+                            {
                                 break;
                             }
                             rt.tx = Some(tx.clone());
@@ -337,10 +339,14 @@ pub fn wp_connect(
                         }
 
                         write_task.abort();
-                        if let Ok(mut rt) = wp_state().lock() {
-                            rt.tx = None;
+                        if WP_CONNECT_GEN.load(Ordering::SeqCst) == my_gen {
+                            if let Ok(mut rt) = wp_state().lock() {
+                                rt.tx = None;
+                            }
                         }
-                        if stop_flag.load(Ordering::SeqCst) {
+                        if stop_flag.load(Ordering::SeqCst)
+                            || WP_CONNECT_GEN.load(Ordering::SeqCst) != my_gen
+                        {
                             break;
                         }
                         emit_status(
