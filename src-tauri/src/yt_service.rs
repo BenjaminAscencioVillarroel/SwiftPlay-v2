@@ -1952,11 +1952,11 @@ pub(crate) fn note_visionos_login_required(reason: &str) {
         return;
     }
     let streak = VISIONOS_BOT_STREAK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    let threshold = if looks_like_bot_gate { 1 } else { 2 };
+    let threshold = if looks_like_bot_gate { 5 } else { 6 };
     if streak >= threshold {
         let slot = VISIONOS_GATED_UNTIL.get_or_init(|| Mutex::new(None));
         if let Ok(mut guard) = slot.lock() {
-            *guard = Some(Instant::now() + Duration::from_secs(300));
+            *guard = Some(Instant::now() + Duration::from_secs(45));
         }
     }
 }
@@ -1977,6 +1977,7 @@ pub(crate) async fn get_yt_visitor_data(force_refresh: bool) -> Option<String> {
     }
     let text = shared_http()
         .get("https://www.youtube.com/sw.js_data")
+        .timeout(Duration::from_secs(4))
         .header("User-Agent", "Mozilla/5.0")
         .send()
         .await
@@ -2018,8 +2019,9 @@ async fn try_resolve_visionos_hls(
 
     let mut visitor = get_yt_visitor_data(false).await?;
     let mut data_opt: Option<Value> = None;
+    let mut last_login_reason: Option<String> = None;
 
-    for attempt in 0..2 {
+    for attempt in 0..3 {
         let payload = json!({
             "videoId": vid,
             "context": {
@@ -2040,6 +2042,7 @@ async fn try_resolve_visionos_hls(
         });
         let resp = shared_http()
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .timeout(Duration::from_secs(4))
             .header("Content-Type", "application/json")
             .header("User-Agent", VISIONOS_UA)
             .header("X-YouTube-Client-Name", "101")
@@ -2066,17 +2069,23 @@ async fn try_resolve_visionos_hls(
             let reason = d
                 .pointer("/playabilityStatus/reason")
                 .and_then(|v| v.as_str())
-                .unwrap_or("");
-            note_visionos_login_required(reason);
-            return None;
+                .unwrap_or("")
+                .to_string();
+            last_login_reason = Some(reason);
         }
-        if attempt == 0 {
+        if attempt < 2 {
             if let Some(fresh_vd) = get_yt_visitor_data(true).await {
                 visitor = fresh_vd;
                 continue;
             }
         }
         break;
+    }
+
+    if data_opt.is_none() {
+        if let Some(reason) = last_login_reason.as_deref() {
+            note_visionos_login_required(reason);
+        }
     }
 
     let d = data_opt?;

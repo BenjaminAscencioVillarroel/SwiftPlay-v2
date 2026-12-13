@@ -1537,8 +1537,9 @@ async fn resolve_visionos_hls_audio(video_id: &str) -> Result<CachedAudioEntry, 
     let url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
     let mut json_ok: Option<Value> = None;
     let mut last_err = String::new();
+    let mut last_login_reason: Option<String> = None;
 
-    for attempt in 0..2 {
+    for attempt in 0..3 {
         let mut client_obj = json!({
             "clientName": "VISIONOS",
             "clientVersion": "1.02",
@@ -1607,16 +1608,21 @@ async fn resolve_visionos_hls_audio(video_id: &str) -> Result<CachedAudioEntry, 
             .unwrap_or("No disponible en VISIONOS");
         last_err = format!("VISIONOS {}: {}", status, reason);
         if status == "LOGIN_REQUIRED" {
-            note_visionos_login_required(reason);
-            return Err(last_err);
+            last_login_reason = Some(reason.to_string());
         }
-        if attempt == 0 {
+        if attempt < 2 {
             if let Some(fresh_vd) = get_yt_visitor_data(true).await {
                 visitor = Some(fresh_vd);
                 continue;
             }
         }
         break;
+    }
+
+    if json_ok.is_none() {
+        if let Some(reason) = last_login_reason.as_deref() {
+            note_visionos_login_required(reason);
+        }
     }
 
     let json = json_ok.ok_or_else(|| {

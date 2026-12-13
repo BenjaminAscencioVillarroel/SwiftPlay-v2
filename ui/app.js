@@ -4368,7 +4368,11 @@
     };
   }
 
-  function syncDiscordOverlay(openIfNeeded = false) {
+  let lastDcOverlaySig = "";
+  let lastGemOverlaySig = "";
+  let lastWebOverlaySig = "";
+
+  function syncDiscordOverlay(openIfNeeded = false, forceSync = false) {
     const shouldShow =
       state.platform === "discord" &&
       !state.playerOpen &&
@@ -4384,40 +4388,55 @@
       if (!state.discordMounted && !state.discordLoading && openIfNeeded) {
         state.discordLoading = true;
         state.discordError = "";
+        lastDcOverlaySig = "";
         renderTopBar();
         if (state.platform === "discord") renderContent(false);
         tauriInvoke("discord_open", { ...rect, visible: true })
           .then(() => {
             state.discordLoading = false;
             state.discordMounted = true;
+            lastDcOverlaySig = "";
             renderTopBar();
-            requestAnimationFrame(() => syncDiscordOverlay(false));
+            requestAnimationFrame(() => syncDiscordOverlay(false, true));
           })
           .catch((err) => {
             state.discordLoading = false;
             state.discordMounted = false;
+            lastDcOverlaySig = "";
             state.discordError = String(err || "No se pudo abrir Discord");
             if (state.platform === "discord") renderAll(false);
           });
       } else if (state.discordMounted) {
-        tauriInvoke("discord_set_bounds", { ...rect, visible: true })
-          .then((ok) => {
-            if (ok === false) {
-              state.discordMounted = false;
-              state.discordLoading = false;
-              syncDiscordOverlay(true);
-            }
-          })
-          .catch(() => {});
+        const sig = `1|${rect.x}|${rect.y}|${rect.width}|${rect.height}`;
+        if (forceSync || sig !== lastDcOverlaySig) {
+          lastDcOverlaySig = sig;
+          tauriInvoke("discord_set_bounds", { ...rect, visible: true })
+            .then((ok) => {
+              if (ok === false) {
+                state.discordMounted = false;
+                state.discordLoading = false;
+                lastDcOverlaySig = "";
+                syncDiscordOverlay(true);
+              }
+            })
+            .catch(() => {
+              lastDcOverlaySig = "";
+            });
+        }
       }
     } else if (state.discordMounted) {
-      tauriInvoke("discord_set_bounds", { x: 0, y: 0, width: 100, height: 100, visible: false }).catch(() => {});
+      if (forceSync || lastDcOverlaySig !== "0") {
+        lastDcOverlaySig = "0";
+        tauriInvoke("discord_set_bounds", { x: 0, y: 0, width: 100, height: 100, visible: false }).catch(() => {
+          lastDcOverlaySig = "";
+        });
+      }
     }
     if (state.geminiMounted) {
-      syncGeminiOverlay(false);
+      syncGeminiOverlay(false, forceSync);
     }
     if (anyWebMounted()) {
-      syncWebOverlay(false);
+      syncWebOverlay(false, "", forceSync);
     }
   }
 
@@ -4582,7 +4601,7 @@
     }
   }
 
-  function syncWebOverlay(openIfNeeded = false, initialUrl = "") {
+  function syncWebOverlay(openIfNeeded = false, initialUrl = "", forceSync = false) {
     const tab = activeWebTab();
     const shouldShow =
       state.platform === "web" &&
@@ -4600,6 +4619,7 @@
       if (!tab.mounted && !tab.loading && openIfNeeded) {
         tab.loading = true;
         tab.error = "";
+        lastWebOverlaySig = "";
         renderTopBar();
         if (state.platform === "web") renderContent(false);
         const openingSlot = tab.slot;
@@ -4614,11 +4634,12 @@
             if (!cur) return;
             cur.mounted = true;
             cur.loading = false;
+            lastWebOverlaySig = "";
             renderTopBar();
             if (state.platform === "web") {
               renderContent(false);
               updateWebLoadingUi();
-              requestAnimationFrame(() => syncWebOverlay(false));
+              requestAnimationFrame(() => syncWebOverlay(false, "", true));
             }
           })
           .catch((err) => {
@@ -4627,18 +4648,30 @@
             cur.loading = false;
             cur.mounted = false;
             cur.viewHome = true;
+            lastWebOverlaySig = "";
             cur.error = String(err || "No se pudo abrir la web");
             if (state.platform === "web") renderAll(false);
           });
       } else if (tab.mounted) {
-        tauriInvoke("web_set_bounds", { tabId: tab.slot, ...rect, visible: true }).catch(() => {});
+        const sig = `1|${tab.slot}|${rect.x}|${rect.y}|${rect.width}|${rect.height}`;
+        if (forceSync || sig !== lastWebOverlaySig) {
+          lastWebOverlaySig = sig;
+          tauriInvoke("web_set_bounds", { tabId: tab.slot, ...rect, visible: true }).catch(() => {
+            lastWebOverlaySig = "";
+          });
+        }
       }
     } else if (anyWebMounted()) {
-      tauriInvoke("web_hide_all").catch(() => {});
+      if (forceSync || lastWebOverlaySig !== "0") {
+        lastWebOverlaySig = "0";
+        tauriInvoke("web_hide_all").catch(() => {
+          lastWebOverlaySig = "";
+        });
+      }
     }
   }
 
-  function syncGeminiOverlay(openIfNeeded = false) {
+  function syncGeminiOverlay(openIfNeeded = false, forceSync = false) {
     const shouldShow =
       state.platform === "gemini" &&
       !state.playerOpen &&
@@ -4654,26 +4687,40 @@
       if (!state.geminiMounted && !state.geminiLoading && openIfNeeded) {
         state.geminiLoading = true;
         state.geminiError = "";
+        lastGemOverlaySig = "";
         renderTopBar();
         if (state.platform === "gemini") renderContent(false);
         tauriInvoke("gemini_open", { ...rect, visible: true })
           .then(() => {
             state.geminiLoading = false;
             state.geminiMounted = true;
+            lastGemOverlaySig = "";
             renderTopBar();
-            requestAnimationFrame(() => syncGeminiOverlay(false));
+            requestAnimationFrame(() => syncGeminiOverlay(false, true));
           })
           .catch((err) => {
             state.geminiLoading = false;
             state.geminiMounted = false;
+            lastGemOverlaySig = "";
             state.geminiError = String(err || "No se pudo abrir Gemini");
             if (state.platform === "gemini") renderAll(false);
           });
       } else if (state.geminiMounted) {
-        tauriInvoke("gemini_set_bounds", { ...rect, visible: true }).catch(() => {});
+        const sig = `1|${rect.x}|${rect.y}|${rect.width}|${rect.height}`;
+        if (forceSync || sig !== lastGemOverlaySig) {
+          lastGemOverlaySig = sig;
+          tauriInvoke("gemini_set_bounds", { ...rect, visible: true }).catch(() => {
+            lastGemOverlaySig = "";
+          });
+        }
       }
     } else if (state.geminiMounted) {
-      tauriInvoke("gemini_set_bounds", { x: 0, y: 0, width: 100, height: 100, visible: false }).catch(() => {});
+      if (forceSync || lastGemOverlaySig !== "0") {
+        lastGemOverlaySig = "0";
+        tauriInvoke("gemini_set_bounds", { x: 0, y: 0, width: 100, height: 100, visible: false }).catch(() => {
+          lastGemOverlaySig = "";
+        });
+      }
     }
   }
 
@@ -4696,8 +4743,9 @@
       .then(() => {
         state.discordLoading = false;
         state.discordMounted = true;
+        lastDcOverlaySig = "";
         renderTopBar();
-        requestAnimationFrame(() => syncDiscordOverlay(false));
+        requestAnimationFrame(() => syncDiscordOverlay(false, true));
       })
       .catch(() => {
         state.discordLoading = false;
@@ -5902,11 +5950,12 @@
       if (act === "discord-open") {
         state.discordHibernated = false;
         state.discordError = "";
+        lastDcOverlaySig = "";
         if (!state.discordMounted) {
           syncDiscordOverlay(true);
         } else {
           renderAll(false);
-          requestAnimationFrame(() => syncDiscordOverlay(false));
+          requestAnimationFrame(() => syncDiscordOverlay(false, true));
         }
         return;
       }
@@ -5916,6 +5965,7 @@
         state.discordMounted = false;
         state.discordHibernated = true;
         state.discordError = "";
+        lastDcOverlaySig = "";
         state.discordUnreadCount = 0;
         state.discordHasUnread = false;
         state.alerts.delete("discord");
@@ -5926,6 +5976,7 @@
         if (!state.discordMounted) {
           state.discordHibernated = false;
           state.discordError = "";
+          lastDcOverlaySig = "";
           syncDiscordOverlay(true);
         } else {
           tauriInvoke("discord_reload")
@@ -5933,6 +5984,7 @@
               if (ok === false) {
                 state.discordMounted = false;
                 state.discordHibernated = false;
+                lastDcOverlaySig = "";
                 syncDiscordOverlay(true);
               }
             })
