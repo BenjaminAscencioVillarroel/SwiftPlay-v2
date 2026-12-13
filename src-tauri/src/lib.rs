@@ -1434,7 +1434,7 @@ pub fn run() {
         win32::set_app_user_model_id(APP_USER_MODEL_ID);
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--js-flags=--max-old-space-size=256 --disable-features=msSmartScreenProtection,Translate,OptimizationHints,msEdgeShoppingAssist --disable-background-networking --disable-background-timer-throttling --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required",
+            "--js-flags=--max-old-space-size=512 --disable-features=msSmartScreenProtection,Translate,OptimizationHints,msEdgeShoppingAssist --disable-background-networking --disable-background-timer-throttling --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required",
         );
     }
 
@@ -1624,11 +1624,13 @@ pub fn run() {
             ytm_service::ytm_get_artist,
             ytm_service::ytm_get_lyrics,
             ytm_service::ytm_resolve_audio,
+            ytm_service::ytm_resolve_audio_bg,
             discord_webview::discord_open,
             discord_webview::discord_set_bounds,
             discord_webview::discord_hibernate,
             discord_webview::discord_reload,
             discord_webview::discord_is_mounted,
+            discord_webview::dc_js_log,
             discord_webview::update_discord_notify_config,
             gemini_webview::gemini_open,
             gemini_webview::gemini_set_bounds,

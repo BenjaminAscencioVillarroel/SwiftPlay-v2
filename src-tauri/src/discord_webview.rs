@@ -5,6 +5,7 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position,
 
 pub const DISCORD_LABEL: &str = "discord-child";
 static DISCORD_VISIBLE: AtomicBool = AtomicBool::new(false);
+static DISCORD_APPLY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static MAIN_FOCUSED: AtomicBool = AtomicBool::new(true);
 static DISCORD_NOTIFY_CFG: OnceLock<Mutex<(String, Vec<String>)>> = OnceLock::new();
 
@@ -1071,28 +1072,43 @@ pub async fn discord_open(
     let pw = width.max(100.0);
     let ph = height.max(100.0);
 
-    if let Some(existing) = app.get_webview(DISCORD_LABEL) {
-        let _ = existing.set_bounds(Rect {
-            position: Position::Logical(LogicalPosition::new(px, py)),
-            size: Size::Logical(LogicalSize::new(pw, ph)),
+    if let Some(_existing) = app.get_webview(DISCORD_LABEL) {
+        let seq = DISCORD_APPLY_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        let app_mt = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if DISCORD_APPLY_SEQ.load(Ordering::SeqCst) != seq {
+                return;
+            }
+            let Some(existing) = app_mt.get_webview(DISCORD_LABEL) else {
+                return;
+            };
+            let _ = existing.set_bounds(Rect {
+                position: Position::Logical(LogicalPosition::new(px, py)),
+                size: Size::Logical(LogicalSize::new(pw, ph)),
+            });
+            if visible {
+                let was_visible = DISCORD_VISIBLE.swap(true, Ordering::SeqCst);
+                let _ = existing.show();
+                #[cfg(target_os = "windows")]
+                if let Some(win) = app_mt.get_window("main") {
+                    if let Ok(hwnd) = win.hwnd() {
+                        ensure_child_zorder(hwnd.0 as isize);
+                    }
+                }
+                if !was_visible {
+                    sync_discord_unfocused_flag(&app_mt);
+                    crate::set_webview_memory_low(&existing, false);
+                }
+            } else {
+                let _ = existing.hide();
+                if DISCORD_VISIBLE.swap(false, Ordering::SeqCst) {
+                    focus_main_webview(&app_mt);
+                    sync_discord_unfocused_flag(&app_mt);
+                    crate::set_webview_memory_low(&existing, true);
+                    crate::sys_metrics::schedule_trim_memory_delayed(1500);
+                }
+            }
         });
-        if visible {
-            let was_visible = DISCORD_VISIBLE.swap(true, Ordering::SeqCst);
-            let _ = existing.show();
-            sync_zorder_for_app(&app);
-            if !was_visible {
-                sync_discord_unfocused_flag(&app);
-                crate::set_webview_memory_low(&existing, false);
-            }
-        } else {
-            let _ = existing.hide();
-            if DISCORD_VISIBLE.swap(false, Ordering::SeqCst) {
-                focus_main_webview(&app);
-                sync_discord_unfocused_flag(&app);
-                crate::set_webview_memory_low(&existing, true);
-                crate::sys_metrics::schedule_trim_memory_delayed(1500);
-            }
-        }
         return Ok(true);
     }
 
@@ -1262,7 +1278,7 @@ pub async fn discord_open(
 }
 
 #[tauri::command]
-pub async fn discord_set_bounds(
+pub fn discord_set_bounds(
     app: AppHandle,
     x: f64,
     y: f64,
@@ -1270,30 +1286,49 @@ pub async fn discord_set_bounds(
     height: f64,
     visible: bool,
 ) -> Result<bool, String> {
-    let Some(wv) = app.get_webview(DISCORD_LABEL) else {
+    if app.get_webview(DISCORD_LABEL).is_none() {
         return Ok(false);
-    };
-    if visible && width > 40.0 && height > 40.0 {
-        let was_visible = DISCORD_VISIBLE.swap(true, Ordering::SeqCst);
-        let _ = wv.set_bounds(Rect {
-            position: Position::Logical(LogicalPosition::new(x.max(0.0), y.max(0.0))),
-            size: Size::Logical(LogicalSize::new(width.max(100.0), height.max(100.0))),
-        });
-        let _ = wv.show();
-        sync_zorder_for_app(&app);
-        if !was_visible {
-            sync_discord_unfocused_flag(&app);
-            crate::set_webview_memory_low(&wv, false);
-        }
-    } else {
-        let _ = wv.hide();
-        if DISCORD_VISIBLE.swap(false, Ordering::SeqCst) {
-            focus_main_webview(&app);
-            sync_discord_unfocused_flag(&app);
-            crate::set_webview_memory_low(&wv, true);
-            crate::sys_metrics::schedule_trim_memory_delayed(1500);
-        }
     }
+    let seq = DISCORD_APPLY_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let rx = x.max(0.0);
+    let ry = y.max(0.0);
+    let rw = width.max(100.0);
+    let rh = height.max(100.0);
+    let app_mt = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if DISCORD_APPLY_SEQ.load(Ordering::SeqCst) != seq {
+            return;
+        }
+        let Some(wv) = app_mt.get_webview(DISCORD_LABEL) else {
+            return;
+        };
+        if visible && width > 40.0 && height > 40.0 {
+            let was_visible = DISCORD_VISIBLE.swap(true, Ordering::SeqCst);
+            let _ = wv.set_bounds(Rect {
+                position: Position::Logical(LogicalPosition::new(rx, ry)),
+                size: Size::Logical(LogicalSize::new(rw, rh)),
+            });
+            let _ = wv.show();
+            #[cfg(target_os = "windows")]
+            if let Some(win) = app_mt.get_window("main") {
+                if let Ok(hwnd) = win.hwnd() {
+                    ensure_child_zorder(hwnd.0 as isize);
+                }
+            }
+            if !was_visible {
+                sync_discord_unfocused_flag(&app_mt);
+                crate::set_webview_memory_low(&wv, false);
+            }
+        } else {
+            let _ = wv.hide();
+            if DISCORD_VISIBLE.swap(false, Ordering::SeqCst) {
+                focus_main_webview(&app_mt);
+                sync_discord_unfocused_flag(&app_mt);
+                crate::set_webview_memory_low(&wv, true);
+                crate::sys_metrics::schedule_trim_memory_delayed(1500);
+            }
+        }
+    });
     Ok(true)
 }
 
@@ -1322,6 +1357,12 @@ pub async fn discord_reload(app: AppHandle) -> Result<bool, String> {
 #[tauri::command]
 pub fn discord_is_mounted(app: AppHandle) -> bool {
     app.get_webview(DISCORD_LABEL).is_some()
+}
+
+#[tauri::command]
+pub fn dc_js_log(msg: String) {
+    let trimmed: String = msg.chars().take(400).collect();
+    crate::append_discord_log(&format!("[UI] {trimmed}"));
 }
 
 #[cfg(test)]

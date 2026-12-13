@@ -11,6 +11,7 @@ use url::Url;
 pub const DEFAULT_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
+static PROXY_HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 static STREAM_CLIENT: OnceLock<Client> = OnceLock::new();
 static PROXY_PORT: OnceLock<u16> = OnceLock::new();
 static PROXY_INIT_LOCK: tokio::sync::OnceCell<u16> = tokio::sync::OnceCell::const_new();
@@ -40,11 +41,24 @@ pub fn shared_http() -> &'static Client {
     })
 }
 
+fn proxy_http() -> &'static Client {
+    PROXY_HTTP_CLIENT.get_or_init(|| {
+        Client::builder()
+            .timeout(Duration::from_secs(12))
+            .connect_timeout(Duration::from_secs(6))
+            .pool_max_idle_per_host(6)
+            .user_agent(DEFAULT_UA)
+            .build()
+            .expect("proxy http client")
+    })
+}
+
 fn stream_http() -> &'static Client {
     STREAM_CLIENT.get_or_init(|| {
         Client::builder()
-            .connect_timeout(Duration::from_secs(8))
-            .pool_max_idle_per_host(10)
+            .connect_timeout(Duration::from_secs(6))
+            .read_timeout(Duration::from_secs(8))
+            .pool_max_idle_per_host(12)
             .user_agent(DEFAULT_UA)
             .build()
             .expect("stream client")
@@ -287,22 +301,36 @@ pub async fn ensure_proxy_started() -> Result<u16, String> {
             };
             #[cfg(not(test))]
             let port = {
-                let listener = TcpListener::bind("127.0.0.1:0")
-                    .await
+                let std_listener = std::net::TcpListener::bind("127.0.0.1:0")
                     .map_err(|e| format!("No se pudo abrir proxy local HLS: {e}"))?;
-                let port = listener
+                std_listener
+                    .set_nonblocking(true)
+                    .map_err(|e| format!("No se pudo configurar proxy HLS: {e}"))?;
+                let port = std_listener
                     .local_addr()
                     .map_err(|e| format!("Error local_addr HLS: {e}"))?
                     .port();
                 let _ = PROXY_PORT.set(port);
-                tauri::async_runtime::spawn(async move {
-                    loop {
-                        let Ok((stream, _)) = listener.accept().await else {
-                            continue;
-                        };
-                        tauri::async_runtime::spawn(handle_conn(stream, port));
-                    }
-                });
+                std::thread::Builder::new()
+                    .name("hls-proxy".to_string())
+                    .spawn(move || {
+                        let rt = tokio::runtime::Builder::new_multi_thread()
+                            .worker_threads(4)
+                            .enable_all()
+                            .build()
+                            .expect("hls proxy runtime");
+                        rt.block_on(async move {
+                            let listener = TcpListener::from_std(std_listener)
+                                .expect("tokio TcpListener from std");
+                            loop {
+                                let Ok((stream, _)) = listener.accept().await else {
+                                    continue;
+                                };
+                                tokio::spawn(handle_conn(stream, port));
+                            }
+                        });
+                    })
+                    .map_err(|e| format!("No se pudo lanzar hilo proxy HLS: {e}"))?;
                 port
             };
             Ok::<u16, String>(port)
@@ -846,7 +874,7 @@ async fn handle_conn(mut stream: TcpStream, port: u16) {
     let mut req = if path == "/seg" {
         stream_http().get(&target_url)
     } else {
-        shared_http().get(&target_url)
+        proxy_http().get(&target_url)
     };
     if !referer.is_empty() {
         if let Ok(u) = Url::parse(&referer) {
@@ -922,9 +950,25 @@ async fn handle_conn(mut stream: TcpStream, port: u16) {
     if stream.write_all(head.as_bytes()).await.is_err() {
         return;
     }
-    while let Ok(Some(chunk)) = resp.chunk().await {
-        if stream.write_all(&chunk).await.is_err() {
-            return;
+    let mut eof_buf = [0u8; 1];
+    loop {
+        tokio::select! {
+            biased;
+            rd = stream.read(&mut eof_buf) => {
+                if matches!(rd, Ok(0) | Err(_)) {
+                    return;
+                }
+            }
+            next = resp.chunk() => {
+                match next {
+                    Ok(Some(chunk)) => {
+                        if stream.write_all(&chunk).await.is_err() {
+                            return;
+                        }
+                    }
+                    _ => break,
+                }
+            }
         }
     }
     let _ = stream.flush().await;

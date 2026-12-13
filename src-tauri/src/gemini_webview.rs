@@ -217,7 +217,7 @@ pub async fn gemini_open(
 }
 
 #[tauri::command]
-pub async fn gemini_set_bounds(
+pub fn gemini_set_bounds(
     app: AppHandle,
     x: f64,
     y: f64,

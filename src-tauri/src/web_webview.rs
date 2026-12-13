@@ -369,7 +369,7 @@ pub async fn web_navigate(app: AppHandle, tab_id: usize, url: String) -> Result<
 }
 
 #[tauri::command]
-pub async fn web_set_bounds(
+pub fn web_set_bounds(
     app: AppHandle,
     tab_id: usize,
     x: f64,
@@ -391,7 +391,7 @@ pub async fn web_set_bounds(
 }
 
 #[tauri::command]
-pub async fn web_hide_all(app: AppHandle) -> Result<bool, String> {
+pub fn web_hide_all(app: AppHandle) -> Result<bool, String> {
     apply_active_web_tab(&app, None);
     Ok(true)
 }

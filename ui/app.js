@@ -633,12 +633,14 @@
   }
 
   let musicSuppressPauseEv = false;
+  let musicSuppressPauseEvTimer = null;
   let musicStallTimer = null;
 
   function destroyMusicAudio(resetMeta = false) {
     clearTimeout(musicStallTimer);
+    clearTimeout(musicSuppressPauseEvTimer);
     musicSuppressPauseEv = true;
-    setTimeout(() => { musicSuppressPauseEv = false; }, 160);
+    musicSuppressPauseEvTimer = setTimeout(() => { musicSuppressPauseEv = false; }, 160);
     if (hlsMusicInstance) {
       try { hlsMusicInstance.destroy(); } catch (_) {}
       hlsMusicInstance = null;
@@ -677,7 +679,13 @@
   let wpPendingPaused = false;
   let wpPrefetchedTrackId = "";
   let wpPresenceTimer = null;
-  let wpHeartbeatTimer = null;
+  let wpSeekSyncTimer = null;
+  function scheduleWpSeekSync() {
+    clearTimeout(wpSeekSyncTimer);
+    wpSeekSyncTimer = setTimeout(() => {
+      pushWpPartyAction("seek");
+    }, 180);
+  }
 
   function isWpPanelVisible() {
     return Boolean(
@@ -1020,10 +1028,7 @@
     const resumeSec = Math.max(0, Number(state.musicCurTime || 0));
     const trackId = state.playingMusic.id;
     try {
-      const fresh = await tauriInvoke("ytm_resolve_audio", {
-        videoId: trackId,
-        forceRefresh: true,
-      });
+      const fresh = await invokeYtmResolveAudio(trackId, true);
       if (!state.musicActive || !state.playingMusic || state.playingMusic.id !== trackId) return;
       state.ytmAudioMeta = fresh;
       state.musicError = "";
@@ -1139,7 +1144,7 @@
         const nextItem = curIdx >= 0 && curIdx + 1 < q.length ? q[curIdx + 1] : null;
         if (nextItem && nextItem.id && wpPrefetchedTrackId !== nextItem.id) {
           wpPrefetchedTrackId = nextItem.id;
-          tauriInvoke("ytm_resolve_audio", { videoId: nextItem.id }).catch(() => {});
+          invokeYtmResolveAudio(nextItem.id, false).catch(() => {});
         }
       }
       const now = Date.now();
@@ -1191,12 +1196,12 @@
 
     if (stream.is_hls && window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
-        enableWorker: true,
+        enableWorker: false,
         lowLatencyMode: false,
         startPosition: startAtSec > 1 ? startAtSec : -1,
-        backBufferLength: 30,
-        maxBufferLength: 180,
-        maxMaxBufferLength: 360,
+        backBufferLength: 15,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 40,
         maxBufferHole: 0.8,
         startLevel: -1,
       });
@@ -1206,6 +1211,7 @@
       hls.on(window.Hls.Events.MANIFEST_PARSED, tryPlay);
       hls.on(window.Hls.Events.ERROR, (_ev, data) => {
         if (!data) return;
+        if (data.fatal) dcUiTrace(`HLS_ERR fatal=1 type=${data.type} det=${data.details} code=${data.response && data.response.code}`);
         if (!data.fatal) {
           if (
             (data.details === "bufferStalledError" || data.details === "bufferSeekOverHole") &&
@@ -1681,15 +1687,10 @@
       state.ytmRadioLoading = false;
     }
 
+    const ytmReqT0 = Date.now();
     try {
-      const resolvePromise = tauriInvoke("ytm_resolve_audio", {
-        videoId: track.id,
-        forceRefresh: shouldForceRefresh,
-      });
-      const timeoutPromise = new Promise((_, rej) =>
-        setTimeout(() => rej(new Error("Tiempo de espera agotado al preparar YouTube Music.")), 30000)
-      );
-      const stream = await Promise.race([resolvePromise, timeoutPromise]);
+      const resolvePromise = invokeYtmResolveAudio(track.id, shouldForceRefresh);
+      const stream = await resolvePromise;
       if (seq !== musicAudioReqSeq) return;
       state.ytmAudioMeta = stream;
       let filledThumb = false;
@@ -1728,6 +1729,7 @@
         }
       }
     } catch (err) {
+      dcUiTrace(`YTM_RESOLVE_ERR id=${track.id} ms=${Date.now() - ytmReqT0} err=${String(err || "")}`);
       if (seq !== musicAudioReqSeq) return;
       state.musicLoading = false;
       state.musicError = String(err || "No se pudo cargar el audio.");
@@ -3312,7 +3314,8 @@
     } else if (p === "ytmusic") {
       ensureYtmHome(false);
     } else if (p === "discord") {
-      requestAnimationFrame(() => syncDiscordOverlay(!state.discordHibernated));
+      lastDcOverlaySig = "";
+      requestAnimationFrame(() => syncDiscordOverlay(!state.discordHibernated, true));
     } else if (p === "gemini") {
       state.geminiClosed = false;
       requestAnimationFrame(() => syncGeminiOverlay(true));
@@ -4405,6 +4408,62 @@
   let lastDcOverlaySig = "";
   let lastGemOverlaySig = "";
   let lastWebOverlaySig = "";
+
+  let ytmAudioBgSeq = 0;
+  let ytmAudioBgListenerBound = false;
+  const ytmAudioBgPending = new Map();
+
+  function invokeYtmResolveAudio(videoId, forceRefresh = false) {
+    const evApi = window.__TAURI__ && window.__TAURI__.event;
+    if (!evApi || !evApi.listen) {
+      return tauriInvoke("ytm_resolve_audio", { videoId, forceRefresh: Boolean(forceRefresh) });
+    }
+    if (!ytmAudioBgListenerBound) {
+      ytmAudioBgListenerBound = true;
+      evApi.listen("ytm-audio-resolved", (ev) => {
+        const p = ev && ev.payload;
+        if (!p || !p.req_id) return;
+        const entry = ytmAudioBgPending.get(p.req_id);
+        if (!entry) return;
+        ytmAudioBgPending.delete(p.req_id);
+        clearTimeout(entry.timer);
+        if (p.ok && p.stream) entry.resolve(p.stream);
+        else entry.reject(new Error(String(p.error || "No se pudo cargar el audio.")));
+      });
+    }
+    return new Promise((resolve, reject) => {
+      const reqId = ++ytmAudioBgSeq;
+      const timer = setTimeout(() => {
+        if (!ytmAudioBgPending.has(reqId)) return;
+        ytmAudioBgPending.delete(reqId);
+        reject(new Error("Tiempo de espera agotado al preparar YouTube Music."));
+      }, 22000);
+      ytmAudioBgPending.set(reqId, { resolve, reject, timer });
+      tauriInvoke("ytm_resolve_audio_bg", {
+        reqId,
+        videoId,
+        forceRefresh: Boolean(forceRefresh),
+      }).catch((err) => {
+        const entry = ytmAudioBgPending.get(reqId);
+        if (!entry) return;
+        ytmAudioBgPending.delete(reqId);
+        clearTimeout(entry.timer);
+        entry.reject(err);
+      });
+    });
+  }
+
+  function dcUiTrace(msg) {
+    try { tauriInvoke("dc_js_log", { msg: String(msg || "") }).catch(() => {}); } catch (_) {}
+  }
+
+  window.addEventListener("error", (ev) => {
+    dcUiTrace(`JS_ERR: ${ev && ev.message} @ ${ev && ev.lineno}:${ev && ev.colno}`);
+  });
+  window.addEventListener("unhandledrejection", (ev) => {
+    const r = ev && ev.reason;
+    dcUiTrace(`PROMISE_ERR: ${r && r.message ? r.message : String(r || "")}`);
+  });
 
   function syncDiscordOverlay(openIfNeeded = false, forceSync = false) {
     const shouldShow =
@@ -6961,7 +7020,7 @@
         if (aud && aud.src) try { aud.currentTime = targetT; } catch (_) {}
         const curEl = document.getElementById("bar-music-cur");
         if (curEl) curEl.textContent = fmtMusicTime(targetT);
-        pushWpPartyAction("seek");
+        scheduleWpSeekSync();
       }
     }
   });

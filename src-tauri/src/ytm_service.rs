@@ -135,7 +135,7 @@ static YTM_HOME_CACHE: OnceLock<Mutex<Option<CachedHomeEntry>>> = OnceLock::new(
 static YTM_LIBRARY_CACHE: OnceLock<Mutex<Option<CachedHomeEntry>>> = OnceLock::new();
 static YTM_HISTORY_CACHE: OnceLock<Mutex<Option<CachedHomeEntry>>> = OnceLock::new();
 static YTM_AUDIO_CACHE: OnceLock<Mutex<HashMap<String, CachedAudioEntry>>> = OnceLock::new();
-static YTM_AUDIO_INFLIGHT: OnceLock<tokio::sync::Mutex<HashMap<String, Arc<Notify>>>> = OnceLock::new();
+static YTM_AUDIO_INFLIGHT: OnceLock<Mutex<HashMap<String, Arc<Notify>>>> = OnceLock::new();
 static YTM_ARTIST_CACHE: OnceLock<Mutex<HashMap<String, (Instant, YtmArtistResponse)>>> = OnceLock::new();
 static YTM_LYRICS_CACHE: OnceLock<Mutex<HashMap<String, (Instant, YtmLyricsResponse)>>> = OnceLock::new();
 
@@ -155,8 +155,8 @@ fn audio_cache() -> &'static Mutex<HashMap<String, CachedAudioEntry>> {
     YTM_AUDIO_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn audio_inflight() -> &'static tokio::sync::Mutex<HashMap<String, Arc<Notify>>> {
-    YTM_AUDIO_INFLIGHT.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+fn audio_inflight() -> &'static Mutex<HashMap<String, Arc<Notify>>> {
+    YTM_AUDIO_INFLIGHT.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 struct YtmInflightGuard {
@@ -166,8 +166,10 @@ struct YtmInflightGuard {
 
 impl Drop for YtmInflightGuard {
     fn drop(&mut self) {
-        if let Ok(mut map) = audio_inflight().try_lock() {
-            map.remove(&self.key);
+        if !self.key.is_empty() {
+            if let Ok(mut map) = audio_inflight().lock() {
+                map.remove(&self.key);
+            }
         }
         self.notify.notify_waiters();
     }
@@ -1565,7 +1567,7 @@ async fn resolve_visionos_hls_audio(video_id: &str) -> Result<CachedAudioEntry, 
             "racyCheckOk": true
         });
 
-        let mut req = shared_http()
+        let mut req = ytm_resolve_http()
             .post(url)
             .timeout(Duration::from_secs(4))
             .header("Content-Type", "application/json")
@@ -1638,7 +1640,7 @@ async fn resolve_visionos_hls_audio(video_id: &str) -> Result<CachedAudioEntry, 
         .and_then(|v| v.as_str())
         .ok_or_else(|| "Sin hlsManifestUrl en VISIONOS".to_string())?;
 
-    let m3u8_resp = shared_http()
+    let m3u8_resp = ytm_resolve_http()
         .get(hls_manifest_url)
         .timeout(Duration::from_secs(4))
         .header("User-Agent", VISIONOS_UA)
@@ -1829,7 +1831,7 @@ async fn resolve_authenticated_safari_hls_audio(video_id: &str) -> Result<Cached
         .and_then(|v| v.as_str())
         .ok_or_else(|| "Sin hlsManifestUrl en Safari HLS".to_string())?;
 
-    let m3u8_resp = shared_http()
+    let m3u8_resp = ytm_resolve_http()
         .get(hls_manifest_url)
         .timeout(Duration::from_secs(4))
         .header("User-Agent", SAFARI_UA)
@@ -2011,6 +2013,58 @@ fn materialize_audio_entry(video_id: &str, entry: &CachedAudioEntry, port: u16) 
     }
 }
 
+static YTM_AUDIO_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static YTM_RESOLVE_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn ytm_audio_rt() -> &'static tokio::runtime::Runtime {
+    YTM_AUDIO_RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("ytm-audio-rt")
+            .enable_all()
+            .build()
+            .expect("ytm audio runtime")
+    })
+}
+
+fn ytm_resolve_http() -> &'static reqwest::Client {
+    YTM_RESOLVE_HTTP.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(6))
+            .connect_timeout(Duration::from_secs(4))
+            .pool_max_idle_per_host(6)
+            .build()
+            .expect("ytm resolve http client")
+    })
+}
+
+#[tauri::command]
+pub fn ytm_resolve_audio_bg(
+    app: tauri::AppHandle,
+    req_id: u64,
+    video_id: String,
+    force_refresh: Option<bool>,
+) {
+    use tauri::Emitter;
+    ytm_audio_rt().spawn(async move {
+        let res = ytm_resolve_audio(video_id, force_refresh).await;
+        match res {
+            Ok(stream) => {
+                let _ = app.emit(
+                    "ytm-audio-resolved",
+                    json!({ "req_id": req_id, "ok": true, "stream": stream }),
+                );
+            }
+            Err(err) => {
+                let _ = app.emit(
+                    "ytm-audio-resolved",
+                    json!({ "req_id": req_id, "ok": false, "error": err }),
+                );
+            }
+        }
+    });
+}
+
 #[tauri::command]
 pub async fn ytm_resolve_audio(
     video_id: String,
@@ -2036,7 +2090,7 @@ pub async fn ytm_resolve_audio(
     let _inflight_guard = if !bypass_cache {
         Some(loop {
             let existing = {
-                let mut map = audio_inflight().lock().await;
+                let mut map = audio_inflight().lock().unwrap();
                 if let Some(n) = map.get(&vid) {
                     Some(n.clone())
                 } else {
@@ -2049,7 +2103,7 @@ pub async fn ytm_resolve_audio(
                 }
             };
             if let Some(n) = existing {
-                let _ = tokio::time::timeout(Duration::from_secs(12), n.notified()).await;
+                let _ = tokio::time::timeout(Duration::from_secs(6), n.notified()).await;
                 {
                     let guard = audio_cache().lock().unwrap();
                     if let Some(cached) = guard.get(&vid) {
@@ -2071,39 +2125,40 @@ pub async fn ytm_resolve_audio(
         None
     };
 
-    let entry = if is_authenticated() {
-        match resolve_authenticated_safari_hls_audio(&vid).await {
-            Ok(e) => e,
-            Err(safari_err) => {
-                eprintln!("[YTM] Safari HLS fallback ({}): {}", vid, safari_err);
-                if !is_visionos_gated() {
-                    match resolve_visionos_hls_audio(&vid).await {
-                        Ok(e) => e,
-                        Err(vision_err) => {
-                            eprintln!("[YTM] VISIONOS fallback ({}): {}", vid, vision_err);
-                            tokio::time::timeout(Duration::from_secs(20), resolve_ytdlp_audio(&vid))
-                                .await
-                                .map_err(|_| "Tiempo de espera agotado al preparar YouTube Music.".to_string())??
+    let vid_resolve = vid.clone();
+    let entry = tokio::time::timeout(Duration::from_secs(18), async move {
+        match resolve_visionos_hls_audio(&vid_resolve).await {
+            Ok(e) => Ok(e),
+            Err(vision_err) => {
+                crate::append_discord_log(&format!("[YTM_RS] VISIONOS_ERR vid={vid_resolve} err={vision_err}"));
+                if is_authenticated() {
+                    match resolve_authenticated_safari_hls_audio(&vid_resolve).await {
+                        Ok(e) => return Ok(e),
+                        Err(safari_err) => {
+                            crate::append_discord_log(&format!("[YTM_RS] SAFARI_ERR vid={vid_resolve} err={safari_err}"));
                         }
                     }
-                } else {
-                    tokio::time::timeout(Duration::from_secs(20), resolve_ytdlp_audio(&vid))
-                        .await
-                        .map_err(|_| "Tiempo de espera agotado al preparar YouTube Music.".to_string())??
+                }
+                match tokio::time::timeout(Duration::from_secs(12), resolve_ytdlp_audio(&vid_resolve)).await {
+                    Ok(res) => {
+                        if let Err(ref e) = res {
+                            crate::append_discord_log(&format!("[YTM_RS] YTDLP_ERR vid={vid_resolve} err={e}"));
+                        }
+                        res
+                    }
+                    Err(_) => {
+                        crate::append_discord_log(&format!("[YTM_RS] YTDLP_TIMEOUT vid={vid_resolve}"));
+                        Err("Tiempo de espera agotado al preparar YouTube Music.".to_string())
+                    }
                 }
             }
         }
-    } else {
-        match resolve_visionos_hls_audio(&vid).await {
-            Ok(e) => e,
-            Err(vision_err) => {
-                eprintln!("[YTM] VISIONOS fallback ({}): {}", vid, vision_err);
-                tokio::time::timeout(Duration::from_secs(20), resolve_ytdlp_audio(&vid))
-                    .await
-                    .map_err(|_| "Tiempo de espera agotado al preparar YouTube Music.".to_string())??
-            }
-        }
-    };
+    })
+    .await
+    .map_err(|_| {
+        crate::append_discord_log(&format!("[YTM_RS] OUTER_TIMEOUT_18S vid={vid}"));
+        "Tiempo de espera agotado al preparar YouTube Music.".to_string()
+    })??;
 
     let out = materialize_audio_entry(&vid, &entry, port);
     {
@@ -3010,9 +3065,17 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn debug_probe_ytm_switch() {
-        for vid in ["fWNaR-rxAic", "OpoherKhQzY"] {
+        for vid in [
+            "a9El4d3mS1Y",
+            "7mWgZOsZpQw",
+            "pbEwVrUcZ8c",
+            "W5_JxKjetVg",
+            "zf8kaEXtTOY",
+            "hMPk5btTKgE",
+            "F4I46RFiM18",
+        ] {
             let t0 = Instant::now();
-            match ytm_resolve_audio(vid.to_string(), Some(true)).await {
+            match ytm_resolve_audio(vid.to_string(), Some(false)).await {
                 Ok(s) => println!(
                     "[YTM SWITCH PROBE] vid={} ok resolver={} bitrate={} elapsed={}ms",
                     vid,
