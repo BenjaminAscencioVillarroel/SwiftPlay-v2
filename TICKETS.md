@@ -3,23 +3,25 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 2 · **Resueltos:** 3
+- **Pendientes:** 0 · **Resueltos:** 5
 
 ## 🔴 Tickets Pendientes
 
-### - [ ] #T-BE-YKVN3G · [WatchParty] [Mejora / Agregar] [Prioridad: Normal] — ajustar WP
-- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-12 21:47
-- **Detalle:**
-  la idea es sacar el WP que tenemos polaneado y integrarlo directamente con yt music, que sea una opcion dentro del yt music, ya que al final nunca usamos para los videos o directos por que vemos cosas distintas, que funcione bine el wp, no se trabe no bufering, que se sincronize el la cancion y la playlist, que si uno pauso se le pause al otro, y viseversa si se cambia la cancion tambien
-
-### - [ ] #T-BE-YKNL0L · [General] [Fallo / Arreglar] [Prioridad: Alta] — Actualizar app
-- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-12 21:42
-- **Detalle:**
-  al hacer el rebuild, desde el .bat o la app, se demora demaciado, quizas hacerla en segundo plano, que no se te cierre hasta que tengas el build lista y ahi se reinicie, y poner alguna barra de carga mientras se hace la build quizas,
+*(No hay tickets pendientes en este momento.)*
 
 ---
 
 ## ✅ Tickets Resueltos
+
+### - [x] #T-BE-YKVN3G · [WatchParty] [Mejora / Agregar] — ajustar WP
+- **Autor:** BenjaminAscencioVillarroel · **Resuelto:** 2026-12-12 22:29
+- **Detalle:**
+  la idea es sacar el WP que tenemos polaneado y integrarlo directamente con yt music, que sea una opcion dentro del yt music, ya que al final nunca usamos para los videos o directos por que vemos cosas distintas, que funcione bine el wp, no se trabe no bufering, que se sincronize el la cancion y la playlist, que si uno pauso se le pause al otro, y viseversa si se cambia la cancion tambien
+
+### - [x] #T-BE-YKNL0L · [General] [Fallo / Arreglar] — Actualizar app
+- **Autor:** BenjaminAscencioVillarroel · **Resuelto:** 2026-12-12 22:29
+- **Detalle:**
+  al hacer el rebuild, desde el .bat o la app, se demora demaciado, quizas hacerla en segundo plano, que no se te cierre hasta que tengas el build lista y ahi se reinicie, y poner alguna barra de carga mientras se hace la build quizas,
 
 ### - [x] #T-PC-TD787K · [Discord] [Fallo / Arreglar] — transmision discord
 - **Autor:** Pablo Carrasco · **Resuelto:** 2026-12-12 00:08
@@ -46,11 +48,11 @@
       "kind": "feature",
       "platform": "WatchParty",
       "priority": "normal",
-      "status": "pending",
+      "status": "resolved",
       "author": "BenjaminAscencioVillarroel",
       "created_at": "2026-12-12 21:47",
-      "resolved_at": "",
-      "updated_at_ms": 1797122867574
+      "resolved_at": "2026-12-12 22:29",
+      "updated_at_ms": 1797125340000
     },
     {
       "id": "T-BE-YKNL0L",
@@ -59,11 +61,11 @@
       "kind": "bug",
       "platform": "General",
       "priority": "high",
-      "status": "pending",
+      "status": "resolved",
       "author": "BenjaminAscencioVillarroel",
       "created_at": "2026-12-12 21:42",
-      "resolved_at": "",
-      "updated_at_ms": 1797122577249
+      "resolved_at": "2026-12-12 22:29",
+      "updated_at_ms": 1797125340000
     },
     {
       "id": "T-PC-TD787K",
