@@ -3,9 +3,14 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 1 · **Resueltos:** 5
+- **Pendientes:** 2 · **Resueltos:** 5
 
 ## 🔴 Tickets Pendientes
+
+### - [ ] #T-BE-YX3QR0 · [YT Music] [Fallo / Arreglar] [Prioridad: Baja] — Animacion yt music
+- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-13 02:11
+- **Detalle:**
+  al momenot de minimizar la cancion que se esta escuhcando no tienen animacion la feed del yt music, hay que agregarle la animacion
 
 ### - [ ] #T-BE-YWMS55 · [General] [Mejora / Agregar] [Prioridad: Baja] — reinicio
 - **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-13 02:01
@@ -44,6 +49,19 @@
 <!-- SWIFTPLAY_TICKETS_JSON_START
 {
   "items": [
+    {
+      "id": "T-BE-YX3QR0",
+      "title": "Animacion yt music",
+      "description": "al momenot de minimizar la cancion que se esta escuhcando no tienen animacion la feed del yt music, hay que agregarle la animacion",
+      "kind": "bug",
+      "platform": "YT Music",
+      "priority": "low",
+      "status": "pending",
+      "author": "BenjaminAscencioVillarroel",
+      "created_at": "2026-12-13 02:11",
+      "resolved_at": "",
+      "updated_at_ms": 1797138710822
+    },
     {
       "id": "T-BE-YWMS55",
       "title": "reinicio",
