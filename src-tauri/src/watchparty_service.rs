@@ -171,7 +171,7 @@ pub fn wp_get_status() -> WpStatusPayload {
 }
 
 #[tauri::command]
-pub fn wp_connect(
+pub async fn wp_connect(
     app: AppHandle,
     relay_url: String,
     code: String,
@@ -415,7 +415,7 @@ fn handle_incoming_msg(app: &AppHandle, raw: &str) {
 }
 
 #[tauri::command]
-pub fn wp_disconnect(app: AppHandle) -> Result<bool, String> {
+pub async fn wp_disconnect(app: AppHandle) -> Result<bool, String> {
     stop_existing_worker();
     let code = wp_state()
         .lock()
@@ -429,7 +429,7 @@ pub fn wp_disconnect(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn wp_update_presence(
+pub async fn wp_update_presence(
     name: Option<String>,
     allow_guest_control: Option<bool>,
     music: Option<Value>,
@@ -462,7 +462,7 @@ pub fn wp_update_presence(
 }
 
 #[tauri::command]
-pub fn wp_set_friends(friends: Vec<String>) -> Result<bool, String> {
+pub async fn wp_set_friends(friends: Vec<String>) -> Result<bool, String> {
     let clean: Vec<String> = {
         let mut rt = wp_state().lock().map_err(|_| "Lock error".to_string())?;
         let own = rt.config.code.clone();
@@ -481,7 +481,7 @@ pub fn wp_set_friends(friends: Vec<String>) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn wp_lookup_code(code: String) -> Result<bool, String> {
+pub async fn wp_lookup_code(code: String) -> Result<bool, String> {
     let clean = sanitize_code(&code);
     if clean.len() < 4 {
         return Ok(false);
@@ -493,7 +493,7 @@ pub fn wp_lookup_code(code: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn wp_join_music_party(host_code: String) -> Result<bool, String> {
+pub async fn wp_join_music_party(host_code: String) -> Result<bool, String> {
     let clean = sanitize_code(&host_code);
     if clean.len() < 4 {
         return Err("Código de sala inválido.".to_string());
@@ -506,7 +506,7 @@ pub fn wp_join_music_party(host_code: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn wp_leave_music_party() -> Result<bool, String> {
+pub async fn wp_leave_music_party() -> Result<bool, String> {
     Ok(send_json(json!({
         "type": "leave_party",
         "deck": "music",
@@ -514,7 +514,7 @@ pub fn wp_leave_music_party() -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn wp_party_sync(
+pub async fn wp_party_sync(
     host_code: String,
     action: String,
     music: Value,
