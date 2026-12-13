@@ -831,6 +831,7 @@
       }
       return;
     }
+    ensureDiscordEventListeners();
     wp.error = "";
     wp.connecting = true;
     const friendCodes = (wp.friends || []).map((f) => f.code).filter(Boolean);
@@ -7863,6 +7864,16 @@
     setTimeout(pollUpdateReady, 2000);
     setTimeout(autoConnectDiscordBackground, 1800);
     setTimeout(() => {
+      ensureDiscordEventListeners();
+      tauriInvoke("wp_get_status").then((st) => {
+        if (st && typeof st === "object") {
+          state.watchparty.connected = Boolean(st.connected);
+          state.watchparty.connecting = Boolean(st.connecting);
+          if (st.error) state.watchparty.error = String(st.error);
+          if (st.code) state.watchparty.myCode = String(st.code);
+          if (isWpPanelVisible()) rerenderMusicWpSafe();
+        }
+      }).catch(() => {});
       if (state.watchparty && state.watchparty.relayUrl) connectWatchParty(true);
     }, 1500);
     setInterval(() => {

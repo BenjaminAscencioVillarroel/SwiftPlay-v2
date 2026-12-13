@@ -40,11 +40,12 @@ struct WpRuntime {
 
 static WP_RUNTIME: OnceLock<Mutex<WpRuntime>> = OnceLock::new();
 static WP_TOKIO_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static WP_CONNECT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn wp_tokio_rt() -> &'static tokio::runtime::Runtime {
     WP_TOKIO_RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
+            .worker_threads(2)
             .thread_name("wp-relay-rt")
             .enable_all()
             .build()
@@ -171,7 +172,7 @@ pub fn wp_get_status() -> WpStatusPayload {
 }
 
 #[tauri::command]
-pub async fn wp_connect(
+pub fn wp_connect(
     app: AppHandle,
     relay_url: String,
     code: String,
@@ -191,6 +192,7 @@ pub async fn wp_connect(
         return Err("Credencial local inválida.".to_string());
     }
     let ws_url_check = build_ws_connect_url(&relay_url, &clean_code, &clean_secret)?;
+    let _ = ws_url_check;
 
     let clean_friends: Vec<String> = friends
         .into_iter()
@@ -209,166 +211,181 @@ pub async fn wp_connect(
         music,
     };
 
-    stop_existing_worker();
-    crate::ensure_rustls_provider();
-
-    let stop_flag = Arc::new(AtomicBool::new(false));
-    {
+    let my_gen = WP_CONNECT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let app_bg = app.clone();
+    std::thread::spawn(move || {
+        stop_existing_worker();
+        if WP_CONNECT_GEN.load(Ordering::SeqCst) != my_gen {
+            return;
+        }
+        crate::ensure_rustls_provider();
+        let stop_flag = Arc::new(AtomicBool::new(false));
         if let Ok(mut rt) = wp_state().lock() {
             rt.stop_flag = Some(stop_flag.clone());
             rt.config = cfg;
         }
-    }
+        wp_tokio_rt().spawn(async move {
+            crate::append_discord_log(&format!("[WP] connect start code={clean_code}"));
+            emit_status(&app_bg, false, true, clean_code.clone(), String::new());
+            let mut backoff_secs: u64 = 2;
+            while !stop_flag.load(Ordering::SeqCst) && WP_CONNECT_GEN.load(Ordering::SeqCst) == my_gen {
+                let cur_cfg = {
+                    wp_state()
+                        .lock()
+                        .map(|rt| rt.config.clone())
+                        .unwrap_or_default()
+                };
+                let ws_url = match build_ws_connect_url(&cur_cfg.relay_url, &cur_cfg.code, &cur_cfg.secret) {
+                    Ok(u) => u,
+                    Err(e) => {
+                        crate::append_discord_log(&format!("[WP] url err={e}"));
+                        emit_status(&app_bg, false, false, cur_cfg.code, e);
+                        break;
+                    }
+                };
 
-    let app_bg = app.clone();
-    wp_tokio_rt().spawn(async move {
-        emit_status(&app_bg, false, true, clean_code.clone(), String::new());
-        let mut backoff_secs: u64 = 2;
-        let _ = ws_url_check;
-        while !stop_flag.load(Ordering::SeqCst) {
-            let cur_cfg = {
-                wp_state()
-                    .lock()
-                    .map(|rt| rt.config.clone())
-                    .unwrap_or_default()
-            };
-            let ws_url = match build_ws_connect_url(&cur_cfg.relay_url, &cur_cfg.code, &cur_cfg.secret) {
-                Ok(u) => u,
-                Err(e) => {
-                    emit_status(&app_bg, false, false, cur_cfg.code, e);
-                    break;
-                }
-            };
+                emit_status(&app_bg, false, true, cur_cfg.code.clone(), String::new());
 
-            emit_status(&app_bg, false, true, cur_cfg.code.clone(), String::new());
+                match tokio::time::timeout(Duration::from_secs(12), tokio_tungstenite::connect_async(&ws_url)).await {
+                    Ok(Ok((ws_stream, resp))) => {
+                        crate::append_discord_log(&format!("[WP] connected status={}", resp.status()));
+                        backoff_secs = 2;
+                        let (mut write, mut read) = ws_stream.split();
+                        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 
-            match tokio::time::timeout(Duration::from_secs(12), tokio_tungstenite::connect_async(&ws_url)).await {
-                Ok(Ok((ws_stream, _))) => {
-                    backoff_secs = 2;
-                    let (mut write, mut read) = ws_stream.split();
-                    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+                        if let Ok(mut rt) = wp_state().lock() {
+                            if stop_flag.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            rt.tx = Some(tx.clone());
+                        }
 
-                    if let Ok(mut rt) = wp_state().lock() {
+                        let hello_cfg = wp_state()
+                            .lock()
+                            .map(|rt| rt.config.clone())
+                            .unwrap_or(cur_cfg.clone());
+                        let hello = json!({
+                            "type": "hello",
+                            "name": if hello_cfg.name.is_empty() { hello_cfg.code.clone() } else { hello_cfg.name.clone() },
+                            "avatar_url": hello_cfg.avatar_url,
+                            "friends": hello_cfg.friends,
+                            "status": "active",
+                            "share_enabled": true,
+                            "allow_guest_control": hello_cfg.allow_guest_control,
+                            "music": hello_cfg.music,
+                        });
+                        if let Ok(txt) = serde_json::to_string(&hello) {
+                            let _ = tx.send(txt);
+                        }
+
+                        emit_status(&app_bg, true, false, hello_cfg.code.clone(), String::new());
+
+                        let stop_write = stop_flag.clone();
+                        let write_task = tokio::spawn(async move {
+                            let mut ping_iv = tokio::time::interval(Duration::from_secs(25));
+                            ping_iv.tick().await;
+                            loop {
+                                if stop_write.load(Ordering::SeqCst) {
+                                    break;
+                                }
+                                tokio::select! {
+                                    maybe_msg = rx.recv() => {
+                                        match maybe_msg {
+                                            Some(txt) => {
+                                                if write.send(Message::Text(txt.into())).await.is_err() {
+                                                    break;
+                                                }
+                                            }
+                                            None => break,
+                                        }
+                                    }
+                                    _ = ping_iv.tick() => {
+                                        let ping = r#"{"type":"ping"}"#.to_string();
+                                        if write.send(Message::Text(ping.into())).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let _ = write.close().await;
+                        });
+
+                        while !stop_flag.load(Ordering::SeqCst) {
+                            match tokio::time::timeout(Duration::from_secs(75), read.next()).await {
+                                Ok(Some(Ok(Message::Text(txt)))) => {
+                                    handle_incoming_msg(&app_bg, txt.as_str());
+                                }
+                                Ok(Some(Ok(Message::Binary(bin)))) => {
+                                    if let Ok(txt) = std::str::from_utf8(&bin) {
+                                        handle_incoming_msg(&app_bg, txt);
+                                    }
+                                }
+                                Ok(Some(Ok(Message::Close(_)))) | Ok(None) => {
+                                    crate::append_discord_log("[WP] ws closed");
+                                    break;
+                                }
+                                Ok(Some(Ok(_))) => {}
+                                Ok(Some(Err(e))) => {
+                                    crate::append_discord_log(&format!("[WP] ws read err={e}"));
+                                    break;
+                                }
+                                Err(_) => {
+                                    crate::append_discord_log("[WP] ws read timeout");
+                                    break;
+                                }
+                            }
+                        }
+
+                        write_task.abort();
+                        if let Ok(mut rt) = wp_state().lock() {
+                            rt.tx = None;
+                        }
                         if stop_flag.load(Ordering::SeqCst) {
                             break;
                         }
-                        rt.tx = Some(tx.clone());
+                        emit_status(
+                            &app_bg,
+                            false,
+                            true,
+                            hello_cfg.code,
+                            "Reconectando con WatchParty...".to_string(),
+                        );
                     }
-
-                    let hello_cfg = wp_state()
-                        .lock()
-                        .map(|rt| rt.config.clone())
-                        .unwrap_or(cur_cfg.clone());
-                    let hello = json!({
-                        "type": "hello",
-                        "name": if hello_cfg.name.is_empty() { hello_cfg.code.clone() } else { hello_cfg.name.clone() },
-                        "avatar_url": hello_cfg.avatar_url,
-                        "friends": hello_cfg.friends,
-                        "status": "active",
-                        "share_enabled": true,
-                        "allow_guest_control": hello_cfg.allow_guest_control,
-                        "music": hello_cfg.music,
-                    });
-                    if let Ok(txt) = serde_json::to_string(&hello) {
-                        let _ = tx.send(txt);
-                    }
-
-                    emit_status(&app_bg, true, false, hello_cfg.code.clone(), String::new());
-
-                    let stop_write = stop_flag.clone();
-                    let write_task = tokio::spawn(async move {
-                        let mut ping_iv = tokio::time::interval(Duration::from_secs(25));
-                        ping_iv.tick().await;
-                        loop {
-                            if stop_write.load(Ordering::SeqCst) {
-                                break;
-                            }
-                            tokio::select! {
-                                maybe_msg = rx.recv() => {
-                                    match maybe_msg {
-                                        Some(txt) => {
-                                            if write.send(Message::Text(txt.into())).await.is_err() {
-                                                break;
-                                            }
-                                        }
-                                        None => break,
-                                    }
-                                }
-                                _ = ping_iv.tick() => {
-                                    let ping = r#"{"type":"ping"}"#.to_string();
-                                    if write.send(Message::Text(ping.into())).await.is_err() {
-                                        break;
-                                    }
-                                }
-                            }
+                    Ok(Err(e)) => {
+                        crate::append_discord_log(&format!("[WP] connect err={e}"));
+                        if stop_flag.load(Ordering::SeqCst) {
+                            break;
                         }
-                        let _ = write.close().await;
-                    });
-
-                    while !stop_flag.load(Ordering::SeqCst) {
-                        match tokio::time::timeout(Duration::from_secs(75), read.next()).await {
-                            Ok(Some(Ok(Message::Text(txt)))) => {
-                                handle_incoming_msg(&app_bg, txt.as_str());
-                            }
-                            Ok(Some(Ok(Message::Binary(bin)))) => {
-                                if let Ok(txt) = std::str::from_utf8(&bin) {
-                                    handle_incoming_msg(&app_bg, txt);
-                                }
-                            }
-                            Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
-                            Ok(Some(Ok(_))) => {}
-                            Ok(Some(Err(_))) => break,
-                            Err(_) => break,
+                        emit_status(
+                            &app_bg,
+                            false,
+                            false,
+                            cur_cfg.code,
+                            format!("Sin conexión con WatchParty ({e})"),
+                        );
+                    }
+                    Err(_) => {
+                        crate::append_discord_log("[WP] connect timeout");
+                        if stop_flag.load(Ordering::SeqCst) {
+                            break;
                         }
+                        emit_status(
+                            &app_bg,
+                            false,
+                            false,
+                            cur_cfg.code,
+                            "Tiempo de espera agotado al conectar con WatchParty.".to_string(),
+                        );
                     }
+                }
 
-                    write_task.abort();
-                    if let Ok(mut rt) = wp_state().lock() {
-                        rt.tx = None;
-                    }
-                    if stop_flag.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    emit_status(
-                        &app_bg,
-                        false,
-                        true,
-                        hello_cfg.code,
-                        "Reconectando con WatchParty...".to_string(),
-                    );
+                if stop_flag.load(Ordering::SeqCst) {
+                    break;
                 }
-                Ok(Err(e)) => {
-                    if stop_flag.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    emit_status(
-                        &app_bg,
-                        false,
-                        false,
-                        cur_cfg.code,
-                        format!("Sin conexión con WatchParty ({e})"),
-                    );
-                }
-                Err(_) => {
-                    if stop_flag.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    emit_status(
-                        &app_bg,
-                        false,
-                        false,
-                        cur_cfg.code,
-                        "Tiempo de espera agotado al conectar con WatchParty.".to_string(),
-                    );
-                }
+                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                backoff_secs = (backoff_secs * 2).min(12);
             }
-
-            if stop_flag.load(Ordering::SeqCst) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-            backoff_secs = (backoff_secs * 2).min(12);
-        }
+        });
     });
 
     Ok(true)
@@ -415,15 +432,24 @@ fn handle_incoming_msg(app: &AppHandle, raw: &str) {
 }
 
 #[tauri::command]
-pub async fn wp_disconnect(app: AppHandle) -> Result<bool, String> {
-    stop_existing_worker();
-    let code = wp_state()
-        .lock()
-        .map(|rt| rt.config.code.clone())
-        .unwrap_or_default();
+pub fn wp_disconnect(app: AppHandle) -> Result<bool, String> {
+    let my_gen = WP_CONNECT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let app_bg = app.clone();
-    wp_tokio_rt().spawn(async move {
-        emit_status(&app_bg, false, false, code, String::new());
+    std::thread::spawn(move || {
+        crate::append_discord_log("[WP] disconnect");
+        stop_existing_worker();
+        if WP_CONNECT_GEN.load(Ordering::SeqCst) != my_gen {
+            return;
+        }
+        let code = wp_state()
+            .lock()
+            .map(|rt| rt.config.code.clone())
+            .unwrap_or_default();
+        wp_tokio_rt().spawn(async move {
+            if WP_CONNECT_GEN.load(Ordering::SeqCst) == my_gen {
+                emit_status(&app_bg, false, false, code, String::new());
+            }
+        });
     });
     Ok(true)
 }
@@ -542,5 +568,29 @@ mod tests {
         assert!(rustls::crypto::CryptoProvider::get_default().is_some());
         let ws = normalize_relay_ws_url("https://example.workers.dev/").expect("valid url");
         assert_eq!(ws, "wss://example.workers.dev/ws");
+    }
+
+    #[test]
+    #[ignore]
+    fn debug_probe_wp_connect() {
+        crate::ensure_rustls_provider();
+        let url = build_ws_connect_url(
+            "https://swiftplay-watchparty.nubitas.workers.dev/",
+            "TEST-RS01",
+            "test_rs_secret_1234567890",
+        )
+        .expect("url");
+        println!("[WP_PROBE] connecting to {url}");
+        let res = wp_tokio_rt().block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async(&url)).await
+        });
+        match res {
+            Ok(Ok((mut ws, resp))) => {
+                println!("[WP_PROBE] OK status={}", resp.status());
+                let _ = wp_tokio_rt().block_on(ws.close(None));
+            }
+            Ok(Err(e)) => println!("[WP_PROBE] CONNECT_ERR={e}"),
+            Err(_) => println!("[WP_PROBE] TIMEOUT"),
+        }
     }
 }
