@@ -822,6 +822,43 @@
     }).catch(() => {});
   }
 
+  let wpStatusPollTimer = null;
+
+  function stopWpStatusPoll() {
+    if (wpStatusPollTimer) {
+      clearInterval(wpStatusPollTimer);
+      wpStatusPollTimer = null;
+    }
+  }
+
+  function startWpStatusPoll() {
+    stopWpStatusPoll();
+    let tries = 0;
+    wpStatusPollTimer = setInterval(() => {
+      tries += 1;
+      if (tries > 20) {
+        stopWpStatusPoll();
+        return;
+      }
+      tauriInvoke("wp_get_status").then((st) => {
+        if (!st || typeof st !== "object") return;
+        const nextConn = Boolean(st.connected);
+        const nextIng = Boolean(st.connecting);
+        const nextErr = String(st.error || "");
+        const changed =
+          state.watchparty.connected !== nextConn ||
+          state.watchparty.connecting !== nextIng ||
+          state.watchparty.error !== nextErr;
+        state.watchparty.connected = nextConn;
+        state.watchparty.connecting = nextIng;
+        state.watchparty.error = nextErr;
+        if (st.code) state.watchparty.myCode = String(st.code);
+        if (changed && isWpPanelVisible()) rerenderMusicWpSafe();
+        if (nextConn || (!nextIng && tries >= 2)) stopWpStatusPoll();
+      }).catch(() => {});
+    }, 600);
+  }
+
   function connectWatchParty(silent = false) {
     const wp = state.watchparty;
     if (!wp || !wp.relayUrl || !wp.relayUrl.trim()) {
@@ -834,6 +871,7 @@
     ensureDiscordEventListeners();
     wp.error = "";
     wp.connecting = true;
+    startWpStatusPoll();
     const friendCodes = (wp.friends || []).map((f) => f.code).filter(Boolean);
     tauriInvoke("wp_connect", {
       relayUrl: wp.relayUrl.trim(),
@@ -4976,7 +5014,8 @@
       state.watchparty.connecting = Boolean(p.connecting);
       state.watchparty.error = String(p.error || "");
       if (p.code) state.watchparty.myCode = String(p.code);
-      if ((state.platform === "ytmusic" && state.subtab === "Escuchar juntos") || (state.playerOpen && state.playerKind === "music" && state.ytmRightTab === "watchparty")) {
+      if (state.watchparty.connected || !state.watchparty.connecting) stopWpStatusPoll();
+      if (isWpPanelVisible()) {
         rerenderMusicWpSafe();
       }
     });
@@ -6047,6 +6086,7 @@
     if (wpAct) {
       const a = wpAct.dataset.wpAct;
       if (a === "toggle-power") {
+        stopWpStatusPoll();
         if (state.watchparty.connected || state.watchparty.connecting) {
           tauriInvoke("wp_disconnect").catch(() => {});
           state.watchparty.connected = false;

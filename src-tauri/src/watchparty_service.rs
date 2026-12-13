@@ -398,9 +398,11 @@ fn handle_incoming_msg(app: &AppHandle, raw: &str) {
     let msg_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
     match msg_type {
         "welcome" => {
-            if let Ok(rt) = wp_state().lock() {
-                emit_status(app, true, false, rt.config.code.clone(), String::new());
-            }
+            let code = wp_state()
+                .lock()
+                .map(|rt| rt.config.code.clone())
+                .unwrap_or_default();
+            emit_status(app, true, false, code, String::new());
         }
         "pong" => {}
         "friends_snapshot" => {
