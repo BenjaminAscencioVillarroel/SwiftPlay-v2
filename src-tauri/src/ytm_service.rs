@@ -10,8 +10,9 @@ use crate::yt_service::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tokio::sync::Notify;
 
 const YTM_ORIGIN: &str = "https://music.youtube.com";
 const YTM_CLIENT_NAME_ID: &str = "67";
@@ -134,6 +135,7 @@ static YTM_HOME_CACHE: OnceLock<Mutex<Option<CachedHomeEntry>>> = OnceLock::new(
 static YTM_LIBRARY_CACHE: OnceLock<Mutex<Option<CachedHomeEntry>>> = OnceLock::new();
 static YTM_HISTORY_CACHE: OnceLock<Mutex<Option<CachedHomeEntry>>> = OnceLock::new();
 static YTM_AUDIO_CACHE: OnceLock<Mutex<HashMap<String, CachedAudioEntry>>> = OnceLock::new();
+static YTM_AUDIO_INFLIGHT: OnceLock<tokio::sync::Mutex<HashMap<String, Arc<Notify>>>> = OnceLock::new();
 static YTM_ARTIST_CACHE: OnceLock<Mutex<HashMap<String, (Instant, YtmArtistResponse)>>> = OnceLock::new();
 static YTM_LYRICS_CACHE: OnceLock<Mutex<HashMap<String, (Instant, YtmLyricsResponse)>>> = OnceLock::new();
 
@@ -151,6 +153,24 @@ fn history_cache() -> &'static Mutex<Option<CachedHomeEntry>> {
 
 fn audio_cache() -> &'static Mutex<HashMap<String, CachedAudioEntry>> {
     YTM_AUDIO_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn audio_inflight() -> &'static tokio::sync::Mutex<HashMap<String, Arc<Notify>>> {
+    YTM_AUDIO_INFLIGHT.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
+
+struct YtmInflightGuard {
+    key: String,
+    notify: Arc<Notify>,
+}
+
+impl Drop for YtmInflightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = audio_inflight().try_lock() {
+            map.remove(&self.key);
+        }
+        self.notify.notify_waiters();
+    }
 }
 
 fn artist_cache() -> &'static Mutex<HashMap<String, (Instant, YtmArtistResponse)>> {
@@ -1546,7 +1566,7 @@ async fn resolve_visionos_hls_audio(video_id: &str) -> Result<CachedAudioEntry, 
 
         let mut req = shared_http()
             .post(url)
-            .timeout(Duration::from_secs(7))
+            .timeout(Duration::from_secs(4))
             .header("Content-Type", "application/json")
             .header("User-Agent", VISIONOS_UA)
             .header("X-YouTube-Client-Name", "101")
@@ -1564,11 +1584,7 @@ async fn resolve_visionos_hls_audio(video_id: &str) -> Result<CachedAudioEntry, 
             .await
             .map_err(|e| format!("VISIONOS player error: {}", e))?;
         if !resp.status().is_success() {
-            last_err = format!("VISIONOS player HTTP {}", resp.status());
-            if attempt == 0 {
-                continue;
-            }
-            return Err(last_err);
+            return Err(format!("VISIONOS player HTTP {}", resp.status()));
         }
 
         let parsed: Value = resp
@@ -1618,7 +1634,7 @@ async fn resolve_visionos_hls_audio(video_id: &str) -> Result<CachedAudioEntry, 
 
     let m3u8_resp = shared_http()
         .get(hls_manifest_url)
-        .timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(4))
         .header("User-Agent", VISIONOS_UA)
         .send()
         .await
@@ -1898,6 +1914,45 @@ pub async fn ytm_resolve_audio(
             }
         }
     }
+
+    let mut waited_once = false;
+    let _inflight_guard = if !bypass_cache {
+        Some(loop {
+            let existing = {
+                let mut map = audio_inflight().lock().await;
+                if let Some(n) = map.get(&vid) {
+                    Some(n.clone())
+                } else {
+                    let n = Arc::new(Notify::new());
+                    map.insert(vid.clone(), n.clone());
+                    break YtmInflightGuard {
+                        key: vid.clone(),
+                        notify: n,
+                    };
+                }
+            };
+            if let Some(n) = existing {
+                let _ = tokio::time::timeout(Duration::from_secs(18), n.notified()).await;
+                {
+                    let guard = audio_cache().lock().unwrap();
+                    if let Some(cached) = guard.get(&vid) {
+                        if cached.created.elapsed() < Duration::from_secs(1500) {
+                            return Ok(materialize_audio_entry(&vid, cached, port));
+                        }
+                    }
+                }
+                if waited_once {
+                    break YtmInflightGuard {
+                        key: String::new(),
+                        notify: Arc::new(Notify::new()),
+                    };
+                }
+                waited_once = true;
+            }
+        })
+    } else {
+        None
+    };
 
     let entry = match resolve_visionos_hls_audio(&vid).await {
         Ok(e) => e,

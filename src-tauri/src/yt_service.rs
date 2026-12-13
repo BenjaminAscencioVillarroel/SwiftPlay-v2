@@ -1418,7 +1418,7 @@ base_opts = {
     "skip_download": True,
     "ignore_no_formats_error": True,
     "nocheckcertificate": True,
-    "socket_timeout": 8,
+    "socket_timeout": 5,
 }
 if cache_dir:
     base_opts["cachedir"] = cache_dir
@@ -1480,7 +1480,7 @@ for line in sys.stdin:
                 ydl_pool.pop(k, None)
             last_ck_hash = ck_hash
 
-        plans = [(), ("tv",), ("web_safari",)] if mode == "audio" else [(), ("web_safari",), ("tv", "web")]
+        plans = [(), ("tv", "web_safari")] if mode == "audio" else [(), ("web_safari", "tv")]
         clean = {}
         last_exc = None
         for clients_tuple in plans:
@@ -1543,7 +1543,21 @@ fn try_warm_python_worker(
         return None;
     }
     let py = find_ytdlp_python()?;
-    let mut guard = py_worker_slot().lock().ok()?;
+    let mut guard = {
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        loop {
+            match py_worker_slot().try_lock() {
+                Ok(g) => break g,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(_) => return None,
+            }
+        }
+    };
 
     let needs_spawn = match guard.as_mut() {
         Some(w) => matches!(w.child.try_wait(), Ok(Some(_)) | Err(_)),
@@ -1602,7 +1616,7 @@ fn try_warm_python_worker(
         }
         return None;
     }
-    match w.rx.recv_timeout(Duration::from_secs(24)) {
+    match w.rx.recv_timeout(Duration::from_secs(14)) {
         Ok(line) => {
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
                 if v.get("fatal").is_some() {
@@ -1681,7 +1695,7 @@ fn run_ytdlp_cli_once(
     if let Some(ca) = clients_arg {
         cmd.args(["--extractor-args", ca]);
     }
-    cmd.args(["--socket-timeout", "8"]);
+    cmd.args(["--socket-timeout", "5"]);
     if let Some((jn, jp)) = find_js_runtime_arg() {
         cmd.arg("--js-runtimes").arg(format!("{jn}:{jp}"));
     }
@@ -1711,7 +1725,7 @@ fn run_ytdlp_cli_once(
         buf
     });
 
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(14);
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -1772,6 +1786,7 @@ pub(crate) fn run_ytdlp_dump(
         .and_then(|cg| cg.path())
         .map(|p| p.display().to_string());
 
+    let started = Instant::now();
     if let Some(py_res) = try_warm_python_worker(url, cookie_str.as_deref(), &ck_hash, audio_only) {
         match py_res {
             Ok(v) if has_playable_formats(&v, audio_only) => return Ok(v),
@@ -1783,6 +1798,7 @@ pub(crate) fn run_ytdlp_dump(
     // Try default yt-dlp client pipeline first (works with modern JS runtime challenge solver for VOD, Live & Music)
     match run_ytdlp_cli_once(ytdlp, url, cookie_str.as_deref(), None) {
         Ok(v) if has_playable_formats(&v, audio_only) => return Ok(v),
+        Err(e) if started.elapsed() >= Duration::from_secs(10) => return Err(e),
         _ => {}
     }
 
@@ -1917,11 +1933,15 @@ pub(crate) fn note_visionos_login_required(reason: &str) {
     let looks_like_bot_gate = r_low.contains("not a bot")
         || r_low.contains("no eres un bot")
         || r_low.contains("confirm you");
-    if !looks_like_bot_gate {
+    let looks_like_login_gate = looks_like_bot_gate
+        || r_low.contains("sign in")
+        || r_low.contains("inicia ses");
+    if !looks_like_login_gate {
         return;
     }
     let streak = VISIONOS_BOT_STREAK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    if streak >= 3 {
+    let threshold = if looks_like_bot_gate { 1 } else { 2 };
+    if streak >= threshold {
         let slot = VISIONOS_GATED_UNTIL.get_or_init(|| Mutex::new(None));
         if let Ok(mut guard) = slot.lock() {
             *guard = Some(Instant::now() + Duration::from_secs(300));

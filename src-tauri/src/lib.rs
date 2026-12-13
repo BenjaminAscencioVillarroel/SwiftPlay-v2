@@ -9,23 +9,24 @@ mod storage;
 mod sys_metrics;
 mod tickets;
 mod twitch_service;
+mod watchparty_service;
 mod yt_auth;
 mod yt_service;
 mod ytm_service;
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::image::Image;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 const APP_USER_MODEL_ID: &str = "SwiftPlay.V2.Desktop";
 
@@ -824,6 +825,7 @@ fn quit_app(app: AppHandle) {
     discord_webview::close_discord(&app);
     gemini_webview::close_gemini(&app);
     web_webview::close_web(&app);
+    watchparty_service::shutdown_watchparty();
     if let Some(pf) = port_file_path() {
         let _ = fs::remove_file(pf);
     }
@@ -835,6 +837,357 @@ fn quit_app(app: AppHandle) {
 struct UpdateReadyInfo {
     ready: bool,
     source: String,
+}
+
+#[derive(serde::Serialize, Clone)]
+struct UpdateBuildStatus {
+    building: bool,
+    phase: String,
+    pct: u8,
+    ready: bool,
+    error: String,
+}
+
+fn update_build_state() -> &'static Mutex<UpdateBuildStatus> {
+    static BUILD_STATE: OnceLock<Mutex<UpdateBuildStatus>> = OnceLock::new();
+    BUILD_STATE.get_or_init(|| {
+        Mutex::new(UpdateBuildStatus {
+            building: false,
+            phase: String::new(),
+            pct: 0,
+            ready: false,
+            error: String::new(),
+        })
+    })
+}
+
+fn emit_build_status(app: &AppHandle, status: UpdateBuildStatus) {
+    if let Ok(mut guard) = update_build_state().lock() {
+        *guard = status.clone();
+    }
+    let _ = app.emit("update-build-progress", &status);
+}
+
+fn find_project_root_for_build() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent().map(|p| p.to_path_buf());
+        for _ in 0..6 {
+            if let Some(ref dir) = cur {
+                if dir.join("src-tauri").join("Cargo.toml").is_file() {
+                    return Some(dir.clone());
+                }
+                cur = dir.parent().map(|p| p.to_path_buf());
+            }
+        }
+    }
+    if let Ok(mut cur) = std::env::current_dir() {
+        for _ in 0..4 {
+            if cur.join("src-tauri").join("Cargo.toml").is_file() {
+                return Some(cur);
+            }
+            if !cur.pop() {
+                break;
+            }
+        }
+    }
+    None
+}
+
+fn resolve_cargo_bin() -> PathBuf {
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        let candidate = PathBuf::from(home).join(".cargo").join("bin").join("cargo.exe");
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from("cargo")
+}
+
+#[tauri::command]
+fn get_update_build_status() -> UpdateBuildStatus {
+    let mut st = update_build_state()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or(UpdateBuildStatus {
+            building: false,
+            phase: String::new(),
+            pct: 0,
+            ready: false,
+            error: String::new(),
+        });
+    if !st.building {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                if dir.join("swiftplay-v2.next.exe").exists() {
+                    st.ready = true;
+                    st.pct = 100;
+                    if st.phase.is_empty() {
+                        st.phase = "Actualización lista".to_string();
+                    }
+                }
+            }
+        }
+    }
+    st
+}
+
+#[tauri::command]
+fn start_background_update(app: AppHandle) -> Result<bool, String> {
+    if let Ok(guard) = update_build_state().lock() {
+        if guard.building {
+            return Ok(false);
+        }
+    }
+
+    let Some(repo) = find_project_root_for_build() else {
+        return Err("No se encontró la carpeta del proyecto (src-tauri/Cargo.toml).".to_string());
+    };
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .ok_or_else(|| "No se pudo determinar la carpeta del ejecutable.".to_string())?;
+
+    emit_build_status(
+        &app,
+        UpdateBuildStatus {
+            building: true,
+            phase: "Preparando compilación...".to_string(),
+            pct: 5,
+            ready: false,
+            error: String::new(),
+        },
+    );
+
+    thread::spawn(move || {
+        if repo.join(".git").exists() {
+            let is_dirty = run_git_cmd(&repo, &["status", "--porcelain"])
+                .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+                .unwrap_or(false);
+            if !is_dirty {
+                emit_build_status(
+                    &app,
+                    UpdateBuildStatus {
+                        building: true,
+                        phase: "Descargando cambios de GitHub...".to_string(),
+                        pct: 12,
+                        ready: false,
+                        error: String::new(),
+                    },
+                );
+                let _ = run_git_cmd(&repo, &["pull", "--ff-only"]);
+            }
+        }
+
+        let target_dir = app_data_dir()
+            .map(|d| d.join("cargo_target"))
+            .unwrap_or_else(|| repo.join("src-tauri").join("target"));
+        let _ = fs::create_dir_all(&target_dir);
+
+        let cargo_bin = resolve_cargo_bin();
+        let manifest_path = repo.join("src-tauri").join("Cargo.toml");
+        let mut cmd = Command::new(&cargo_bin);
+        cmd.args([
+            "build",
+            "--release",
+            "--manifest-path",
+            &manifest_path.to_string_lossy(),
+            "--target-dir",
+            &target_dir.to_string_lossy(),
+        ])
+        .current_dir(&repo)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            if let Some(home) = std::env::var_os("USERPROFILE") {
+                let cargo_dir = PathBuf::from(home).join(".cargo").join("bin");
+                let cur_path = std::env::var("PATH").unwrap_or_default();
+                cmd.env("PATH", format!("{};{}", cargo_dir.display(), cur_path));
+            }
+        }
+
+        emit_build_status(
+            &app,
+            UpdateBuildStatus {
+                building: true,
+                phase: "Compilando SwiftPlay v2...".to_string(),
+                pct: 18,
+                ready: false,
+                error: String::new(),
+            },
+        );
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                emit_build_status(
+                    &app,
+                    UpdateBuildStatus {
+                        building: false,
+                        phase: "Error al iniciar compilación".to_string(),
+                        pct: 0,
+                        ready: false,
+                        error: format!("No se pudo ejecutar cargo: {e}"),
+                    },
+                );
+                return;
+            }
+        };
+
+        let mut compiled_count: u32 = 0;
+        let mut last_emit = Instant::now();
+        let mut last_err_line = String::new();
+        if let Some(stderr) = child.stderr.take() {
+            let reader = BufReader::new(stderr);
+            for line_res in reader.lines() {
+                let Ok(line) = line_res else {
+                    break;
+                };
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if trimmed.starts_with("error") {
+                    last_err_line = trimmed.to_string();
+                }
+                let mut phase_msg: Option<String> = None;
+                let mut pct_val: Option<u8> = None;
+                if let Some(rest) = trimmed.strip_prefix("Compiling ") {
+                    compiled_count += 1;
+                    let crate_name = rest.split_whitespace().next().unwrap_or("módulo");
+                    let p = if crate_name == "swiftplay-v2" {
+                        86
+                    } else {
+                        (18 + ((compiled_count * 64) / (compiled_count + 10))).min(82) as u8
+                    };
+                    phase_msg = Some(format!("Compilando {crate_name}..."));
+                    pct_val = Some(p);
+                } else if trimmed.starts_with("Finished ") {
+                    phase_msg = Some("Enlazando ejecutable...".to_string());
+                    pct_val = Some(93);
+                }
+
+                if let (Some(ph), Some(p)) = (phase_msg, pct_val) {
+                    if last_emit.elapsed() >= Duration::from_millis(140) || p >= 86 {
+                        last_emit = Instant::now();
+                        emit_build_status(
+                            &app,
+                            UpdateBuildStatus {
+                                building: true,
+                                phase: ph,
+                                pct: p,
+                                ready: false,
+                                error: String::new(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        let status = match child.wait() {
+            Ok(s) => s,
+            Err(e) => {
+                emit_build_status(
+                    &app,
+                    UpdateBuildStatus {
+                        building: false,
+                        phase: "Error compilando".to_string(),
+                        pct: 0,
+                        ready: false,
+                        error: format!("Error esperando compilación: {e}"),
+                    },
+                );
+                return;
+            }
+        };
+
+        if !status.success() {
+            emit_build_status(
+                &app,
+                UpdateBuildStatus {
+                    building: false,
+                    phase: "Falló la compilación".to_string(),
+                    pct: 0,
+                    ready: false,
+                    error: if last_err_line.is_empty() {
+                        "Error al compilar SwiftPlay v2.".to_string()
+                    } else {
+                        last_err_line
+                    },
+                },
+            );
+            return;
+        }
+
+        let built_exe = target_dir.join("release").join("swiftplay-v2.exe");
+        if !built_exe.is_file() {
+            emit_build_status(
+                &app,
+                UpdateBuildStatus {
+                    building: false,
+                    phase: "Binario no encontrado".to_string(),
+                    pct: 0,
+                    ready: false,
+                    error: "No se encontró el ejecutable compilado.".to_string(),
+                },
+            );
+            return;
+        }
+
+        emit_build_status(
+            &app,
+            UpdateBuildStatus {
+                building: true,
+                phase: "Preparando actualización...".to_string(),
+                pct: 96,
+                ready: false,
+                error: String::new(),
+            },
+        );
+
+        let next_exe = exe_dir.join("swiftplay-v2.next.exe");
+        if let Err(e) = fs::copy(&built_exe, &next_exe) {
+            emit_build_status(
+                &app,
+                UpdateBuildStatus {
+                    building: false,
+                    phase: "Error al copiar binario".to_string(),
+                    pct: 0,
+                    ready: false,
+                    error: format!("No se pudo preparar swiftplay-v2.next.exe: {e}"),
+                },
+            );
+            return;
+        }
+
+        let built_dll = target_dir.join("release").join("WebView2Loader.dll");
+        if built_dll.is_file() && !exe_dir.join("WebView2Loader.dll").exists() {
+            let _ = fs::copy(&built_dll, exe_dir.join("WebView2Loader.dll"));
+        }
+
+        if let Ok(mut cache) = git_update_cache().lock() {
+            cache.remote_ahead = false;
+            cache.last_check = Some(Instant::now());
+        }
+
+        emit_build_status(
+            &app,
+            UpdateBuildStatus {
+                building: false,
+                phase: "Actualización lista".to_string(),
+                pct: 100,
+                ready: true,
+                error: String::new(),
+            },
+        );
+    });
+
+    Ok(true)
 }
 
 struct GitUpdateCache {
@@ -1068,8 +1421,14 @@ pub fn set_webview_memory_low(wv: &tauri::Webview, low: bool) {
 #[cfg(not(target_os = "windows"))]
 pub fn set_webview_memory_low(_wv: &tauri::Webview, _low: bool) {}
 
+#[allow(deprecated)]
+pub fn ensure_rustls_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    ensure_rustls_provider();
     #[cfg(target_os = "windows")]
     {
         win32::set_app_user_model_id(APP_USER_MODEL_ID);
@@ -1204,6 +1563,7 @@ pub fn run() {
                     discord_webview::close_discord(window.app_handle());
                     gemini_webview::close_gemini(window.app_handle());
                     web_webview::close_web(window.app_handle());
+                    watchparty_service::shutdown_watchparty();
                     let _ = live_chat::close_live_chat();
                     let _ = hls_proxy::hls_proxy_stop();
                     yt_service::shutdown_ytdlp_worker();
@@ -1222,6 +1582,8 @@ pub fn run() {
             quit_app,
             check_update_ready,
             trigger_update_restart,
+            start_background_update,
+            get_update_build_status,
             get_app_metrics,
             open_external_url,
             storage::load_app_state,
@@ -1283,6 +1645,15 @@ pub fn run() {
             web_webview::web_close_tab,
             web_webview::web_hibernate,
             web_webview::web_is_mounted,
+            watchparty_service::wp_get_status,
+            watchparty_service::wp_connect,
+            watchparty_service::wp_disconnect,
+            watchparty_service::wp_update_presence,
+            watchparty_service::wp_set_friends,
+            watchparty_service::wp_lookup_code,
+            watchparty_service::wp_join_music_party,
+            watchparty_service::wp_leave_music_party,
+            watchparty_service::wp_party_sync,
             hotkeys::update_global_hotkeys
         ])
         .run(tauri::generate_context!())

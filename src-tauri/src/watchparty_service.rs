@@ -1,0 +1,522 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use url::Url;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WpConnectConfig {
+    pub relay_url: String,
+    pub code: String,
+    pub secret: String,
+    pub name: String,
+    pub avatar_url: String,
+    pub friends: Vec<String>,
+    pub allow_guest_control: bool,
+    pub music: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct WpStatusPayload {
+    pub connected: bool,
+    pub connecting: bool,
+    pub code: String,
+    pub error: String,
+}
+
+struct WpRuntime {
+    tx: Option<mpsc::UnboundedSender<String>>,
+    stop_flag: Option<Arc<AtomicBool>>,
+    status: WpStatusPayload,
+    config: WpConnectConfig,
+}
+
+static WP_RUNTIME: OnceLock<Mutex<WpRuntime>> = OnceLock::new();
+
+fn wp_state() -> &'static Mutex<WpRuntime> {
+    WP_RUNTIME.get_or_init(|| {
+        Mutex::new(WpRuntime {
+            tx: None,
+            stop_flag: None,
+            status: WpStatusPayload::default(),
+            config: WpConnectConfig::default(),
+        })
+    })
+}
+
+pub fn normalize_relay_ws_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Ingresa la URL del servidor WatchParty.".to_string());
+    }
+    let with_scheme = if trimmed.starts_with("https://") {
+        format!("wss://{}", &trimmed["https://".len()..])
+    } else if trimmed.starts_with("http://") {
+        format!("ws://{}", &trimmed["http://".len()..])
+    } else if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("wss://{trimmed}")
+    };
+
+    let mut parsed = Url::parse(&with_scheme).map_err(|e| format!("URL inválida: {e}"))?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "ws" && scheme != "wss" {
+        let _ = parsed.set_scheme("wss");
+    }
+    let path = parsed.path().trim_end_matches('/');
+    if path.is_empty() {
+        parsed.set_path("/ws");
+    } else {
+        let new_path = path.to_string();
+        parsed.set_path(&new_path);
+    }
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Ok(parsed.to_string())
+}
+
+fn build_ws_connect_url(relay_url: &str, code: &str, secret: &str) -> Result<String, String> {
+    let base = normalize_relay_ws_url(relay_url)?;
+    let mut parsed = Url::parse(&base).map_err(|e| format!("URL inválida: {e}"))?;
+    parsed
+        .query_pairs_mut()
+        .append_pair("code", &code.trim().to_ascii_uppercase())
+        .append_pair("secret", secret.trim());
+    Ok(parsed.to_string())
+}
+
+fn emit_status(app: &AppHandle, connected: bool, connecting: bool, code: String, error: String) {
+    let payload = WpStatusPayload {
+        connected,
+        connecting,
+        code,
+        error,
+    };
+    if let Ok(mut rt) = wp_state().lock() {
+        rt.status = payload.clone();
+    }
+    let _ = app.emit("wp-status", &payload);
+}
+
+fn send_json(msg: Value) -> bool {
+    let txt = match serde_json::to_string(&msg) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    if let Ok(rt) = wp_state().lock() {
+        if let Some(ref tx) = rt.tx {
+            return tx.send(txt).is_ok();
+        }
+    }
+    false
+}
+
+fn sanitize_code(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(24)
+        .collect()
+}
+
+fn stop_existing_worker() {
+    if let Ok(mut rt) = wp_state().lock() {
+        if let Some(flag) = rt.stop_flag.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        rt.tx = None;
+    }
+}
+
+pub fn shutdown_watchparty() {
+    stop_existing_worker();
+}
+
+#[tauri::command]
+pub fn wp_get_status() -> WpStatusPayload {
+    wp_state()
+        .lock()
+        .map(|rt| rt.status.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn wp_connect(
+    app: AppHandle,
+    relay_url: String,
+    code: String,
+    secret: String,
+    name: String,
+    avatar_url: Option<String>,
+    friends: Vec<String>,
+    allow_guest_control: bool,
+    music: Option<Value>,
+) -> Result<bool, String> {
+    let clean_code = sanitize_code(&code);
+    if clean_code.len() < 4 {
+        return Err("Código WatchParty inválido.".to_string());
+    }
+    let clean_secret = secret.trim().to_string();
+    if clean_secret.len() < 16 {
+        return Err("Credencial local inválida.".to_string());
+    }
+    let ws_url_check = build_ws_connect_url(&relay_url, &clean_code, &clean_secret)?;
+
+    let clean_friends: Vec<String> = friends
+        .into_iter()
+        .map(|f| sanitize_code(&f))
+        .filter(|f| f.len() >= 4 && f != &clean_code)
+        .collect();
+
+    let cfg = WpConnectConfig {
+        relay_url: relay_url.trim().to_string(),
+        code: clean_code.clone(),
+        secret: clean_secret,
+        name: name.trim().chars().take(64).collect(),
+        avatar_url: avatar_url.unwrap_or_default().trim().chars().take(512).collect(),
+        friends: clean_friends,
+        allow_guest_control,
+        music,
+    };
+
+    stop_existing_worker();
+    crate::ensure_rustls_provider();
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    {
+        if let Ok(mut rt) = wp_state().lock() {
+            rt.stop_flag = Some(stop_flag.clone());
+            rt.config = cfg;
+        }
+    }
+
+    emit_status(&app, false, true, clean_code.clone(), String::new());
+
+    let app_bg = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mut backoff_secs: u64 = 2;
+        let _ = ws_url_check;
+        while !stop_flag.load(Ordering::SeqCst) {
+            let cur_cfg = {
+                wp_state()
+                    .lock()
+                    .map(|rt| rt.config.clone())
+                    .unwrap_or_default()
+            };
+            let ws_url = match build_ws_connect_url(&cur_cfg.relay_url, &cur_cfg.code, &cur_cfg.secret) {
+                Ok(u) => u,
+                Err(e) => {
+                    emit_status(&app_bg, false, false, cur_cfg.code, e);
+                    break;
+                }
+            };
+
+            emit_status(&app_bg, false, true, cur_cfg.code.clone(), String::new());
+
+            match tokio::time::timeout(Duration::from_secs(12), tokio_tungstenite::connect_async(&ws_url)).await {
+                Ok(Ok((ws_stream, _))) => {
+                    backoff_secs = 2;
+                    let (mut write, mut read) = ws_stream.split();
+                    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+
+                    if let Ok(mut rt) = wp_state().lock() {
+                        if stop_flag.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        rt.tx = Some(tx.clone());
+                    }
+
+                    let hello_cfg = wp_state()
+                        .lock()
+                        .map(|rt| rt.config.clone())
+                        .unwrap_or(cur_cfg.clone());
+                    let hello = json!({
+                        "type": "hello",
+                        "name": if hello_cfg.name.is_empty() { hello_cfg.code.clone() } else { hello_cfg.name.clone() },
+                        "avatar_url": hello_cfg.avatar_url,
+                        "friends": hello_cfg.friends,
+                        "status": "active",
+                        "share_enabled": true,
+                        "allow_guest_control": hello_cfg.allow_guest_control,
+                        "music": hello_cfg.music,
+                    });
+                    if let Ok(txt) = serde_json::to_string(&hello) {
+                        let _ = tx.send(txt);
+                    }
+
+                    emit_status(&app_bg, true, false, hello_cfg.code.clone(), String::new());
+
+                    let stop_write = stop_flag.clone();
+                    let write_task = tokio::spawn(async move {
+                        let mut ping_iv = tokio::time::interval(Duration::from_secs(25));
+                        ping_iv.tick().await;
+                        loop {
+                            if stop_write.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            tokio::select! {
+                                maybe_msg = rx.recv() => {
+                                    match maybe_msg {
+                                        Some(txt) => {
+                                            if write.send(Message::Text(txt.into())).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        None => break,
+                                    }
+                                }
+                                _ = ping_iv.tick() => {
+                                    let ping = r#"{"type":"ping"}"#.to_string();
+                                    if write.send(Message::Text(ping.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        let _ = write.close().await;
+                    });
+
+                    while !stop_flag.load(Ordering::SeqCst) {
+                        match read.next().await {
+                            Some(Ok(Message::Text(txt))) => {
+                                handle_incoming_msg(&app_bg, txt.as_str());
+                            }
+                            Some(Ok(Message::Binary(bin))) => {
+                                if let Ok(txt) = std::str::from_utf8(&bin) {
+                                    handle_incoming_msg(&app_bg, txt);
+                                }
+                            }
+                            Some(Ok(Message::Close(_))) | None => break,
+                            Some(Ok(_)) => {}
+                            Some(Err(_)) => break,
+                        }
+                    }
+
+                    write_task.abort();
+                    if let Ok(mut rt) = wp_state().lock() {
+                        rt.tx = None;
+                    }
+                    if stop_flag.load(Ordering::SeqCst) {
+                        emit_status(&app_bg, false, false, hello_cfg.code, String::new());
+                        break;
+                    }
+                    emit_status(
+                        &app_bg,
+                        false,
+                        true,
+                        hello_cfg.code,
+                        "Reconectando con WatchParty...".to_string(),
+                    );
+                }
+                Ok(Err(e)) => {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    emit_status(
+                        &app_bg,
+                        false,
+                        false,
+                        cur_cfg.code,
+                        format!("Sin conexión con WatchParty ({e})"),
+                    );
+                }
+                Err(_) => {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    emit_status(
+                        &app_bg,
+                        false,
+                        false,
+                        cur_cfg.code,
+                        "Tiempo de espera agotado al conectar con WatchParty.".to_string(),
+                    );
+                }
+            }
+
+            if stop_flag.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+            backoff_secs = (backoff_secs * 2).min(12);
+        }
+    });
+
+    Ok(true)
+}
+
+fn handle_incoming_msg(app: &AppHandle, raw: &str) {
+    let Ok(v) = serde_json::from_str::<Value>(raw) else {
+        return;
+    };
+    let msg_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    match msg_type {
+        "welcome" => {
+            if let Ok(rt) = wp_state().lock() {
+                emit_status(app, true, false, rt.config.code.clone(), String::new());
+            }
+        }
+        "friends_snapshot" => {
+            let friends = v.get("friends").cloned().unwrap_or_else(|| json!([]));
+            let _ = app.emit("wp-friends", json!({ "friends": friends }));
+        }
+        "friend_update" => {
+            if let Some(friend) = v.get("friend") {
+                let _ = app.emit("wp-friend-update", json!({ "friend": friend }));
+            }
+        }
+        "lookup_result" => {
+            let _ = app.emit("wp-lookup-result", v);
+        }
+        "party_state" => {
+            let _ = app.emit("wp-party-state", v);
+        }
+        "party_members" => {
+            let _ = app.emit("wp-party-members", v);
+        }
+        "party_notice" => {
+            let msg = v.get("message").and_then(|x| x.as_str()).unwrap_or("");
+            if !msg.is_empty() {
+                let _ = app.emit("wp-notice", json!({ "message": msg }));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tauri::command]
+pub async fn wp_disconnect(app: AppHandle) -> Result<bool, String> {
+    stop_existing_worker();
+    let code = wp_state()
+        .lock()
+        .map(|rt| rt.config.code.clone())
+        .unwrap_or_default();
+    emit_status(&app, false, false, code, String::new());
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn wp_update_presence(
+    name: Option<String>,
+    allow_guest_control: Option<bool>,
+    music: Option<Value>,
+) -> Result<bool, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("type".to_string(), json!("presence"));
+    payload.insert("status".to_string(), json!("active"));
+    payload.insert("share_enabled".to_string(), json!(true));
+    if let Ok(mut rt) = wp_state().lock() {
+        if let Some(ref n) = name {
+            let clean: String = n.trim().chars().take(64).collect();
+            if !clean.is_empty() {
+                rt.config.name = clean.clone();
+                payload.insert("name".to_string(), json!(clean));
+            }
+        }
+        if let Some(allow) = allow_guest_control {
+            rt.config.allow_guest_control = allow;
+            payload.insert("allow_guest_control".to_string(), json!(allow));
+        }
+        if let Some(ref m) = music {
+            rt.config.music = Some(m.clone());
+            payload.insert("music".to_string(), m.clone());
+        } else {
+            rt.config.music = None;
+            payload.insert("music".to_string(), Value::Null);
+        }
+    }
+    Ok(send_json(Value::Object(payload)))
+}
+
+#[tauri::command]
+pub async fn wp_set_friends(friends: Vec<String>) -> Result<bool, String> {
+    let clean: Vec<String> = {
+        let mut rt = wp_state().lock().map_err(|_| "Lock error".to_string())?;
+        let own = rt.config.code.clone();
+        let list: Vec<String> = friends
+            .into_iter()
+            .map(|f| sanitize_code(&f))
+            .filter(|f| f.len() >= 4 && f != &own)
+            .collect();
+        rt.config.friends = list.clone();
+        list
+    };
+    Ok(send_json(json!({
+        "type": "set_friends",
+        "friends": clean,
+    })))
+}
+
+#[tauri::command]
+pub async fn wp_lookup_code(code: String) -> Result<bool, String> {
+    let clean = sanitize_code(&code);
+    if clean.len() < 4 {
+        return Ok(false);
+    }
+    Ok(send_json(json!({
+        "type": "lookup",
+        "code": clean,
+    })))
+}
+
+#[tauri::command]
+pub async fn wp_join_music_party(host_code: String) -> Result<bool, String> {
+    let clean = sanitize_code(&host_code);
+    if clean.len() < 4 {
+        return Err("Código de sala inválido.".to_string());
+    }
+    Ok(send_json(json!({
+        "type": "join_party",
+        "host_code": clean,
+        "deck": "music",
+    })))
+}
+
+#[tauri::command]
+pub async fn wp_leave_music_party() -> Result<bool, String> {
+    Ok(send_json(json!({
+        "type": "leave_party",
+        "deck": "music",
+    })))
+}
+
+#[tauri::command]
+pub async fn wp_party_sync(
+    host_code: String,
+    action: String,
+    music: Value,
+) -> Result<bool, String> {
+    let clean_host = sanitize_code(&host_code);
+    if clean_host.len() < 4 {
+        return Ok(false);
+    }
+    Ok(send_json(json!({
+        "type": "party_sync",
+        "host_code": clean_host,
+        "deck": "music",
+        "action": action,
+        "state": music,
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_wp_ws_url_and_rustls_provider() {
+        crate::ensure_rustls_provider();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        let ws = normalize_relay_ws_url("https://example.workers.dev/").expect("valid url");
+        assert_eq!(ws, "wss://example.workers.dev/ws");
+    }
+}

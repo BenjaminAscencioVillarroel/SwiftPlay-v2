@@ -869,11 +869,12 @@ body.fullscreen .video-hover-chrome { display: none; }
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0;
 }
 .music-panel-tabs {
-  display: flex; align-items: center; gap: 6px; margin-bottom: 6px;
+  display: flex; align-items: center; gap: 4px; margin-bottom: 6px;
 }
 .music-panel-tab {
-  position: relative; flex: 1; height: 32px; padding: 0 10px;
-  border-radius: 8px 8px 0 0; font-size: 12px; font-weight: 700;
+  position: relative; flex: 1 1 auto; height: 32px; padding: 0 8px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  white-space: nowrap; border-radius: 8px 8px 0 0; font-size: 11.5px; font-weight: 700;
   color: var(--muted); background: transparent; cursor: pointer;
   transition: color 130ms ease, background 130ms ease;
 }
@@ -1522,9 +1523,9 @@ body.dc-theater .dc-col-members { display: none !important; }
   height: 30px; padding: 0 10px; border-radius: 8px;
   background: var(--surface1); border: 1px solid var(--border); color: var(--text); font-size: 12px; outline: none;
 }
-.wp-add-row { display: flex; gap: 8px; }
+.wp-add-row { display: flex; gap: 8px; align-items: center; }
 .wp-add-input {
-  flex: 1; height: 36px; padding: 0 12px; border-radius: 9px;
+  flex: 1; min-width: 0; height: 36px; padding: 0 12px; border-radius: 9px;
   background: var(--surface1); border: 1px solid var(--border); color: var(--text); font-size: 13px; outline: none;
 }
 .wp-add-input:focus { border-color: var(--accent); }
@@ -2036,10 +2037,52 @@ body.fullscreen.live-chat-open .video-controls-bar {
   width: 26px; opacity: 1; border-left-width: 1px;
 }
 .pip-peek-x:hover { color: var(--text); background: rgba(255,255,255,0.08); }
+.rail-update-wrap {
+  position: relative; width: 100%; display: flex; flex-direction: column; align-items: center; gap: 3px;
+}
 .rail-btn.update-ready {
   color: var(--accent) !important;
-  background: color-mix(in srgb, var(--accent) 14%, var(--surface1));
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface1));
   border: 1px solid var(--accent);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.rail-btn.is-building {
+  color: var(--accent) !important;
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface1));
+}
+.rail-btn.is-building svg {
+  animation: spin 1s linear infinite;
+}
+.rail-build-track {
+  width: 38px; height: 3px; border-radius: 99px; background: var(--surface2); overflow: hidden;
+}
+.rail-build-fill {
+  display: block; height: 100%; border-radius: 99px; background: var(--accent);
+  transition: width 220ms ease;
+}
+.rail-build-pct {
+  font-size: 9.5px; font-weight: 700; color: var(--accent); line-height: 1; font-variant-numeric: tabular-nums;
+}
+.rail-update-pill {
+  position: absolute; left: 56px; top: 50%; transform: translateY(-50%); z-index: 95;
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 30px; padding: 0 12px; border-radius: 999px; white-space: nowrap;
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface2));
+  border: 1px solid var(--accent); color: var(--text);
+  font-size: 11.5px; font-weight: 700; cursor: pointer;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 14px color-mix(in srgb, var(--accent) 24%, transparent);
+  animation: wpPillPop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.rail-update-pill:hover {
+  background: color-mix(in srgb, var(--accent) 30%, var(--surface2));
+}
+.rail-update-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+}
+@keyframes wpPillPop {
+  from { opacity: 0; transform: translate(-6px, -50%) scale(0.95); }
+  to { opacity: 1; transform: translate(0, -50%) scale(1); }
 }
 .resume-banner {
   margin-bottom: 18px; padding: 11px 14px; border-radius: 12px;
@@ -2051,35 +2094,84 @@ body.fullscreen.live-chat-open .video-controls-bar {
 /* Boot Splash Screen */
 .boot-splash {
   position: fixed; inset: 0; z-index: 200;
-  background: #0B0C0E;
-  display: flex; align-items: center; justify-content: center;
-  transition: opacity 280ms ease, transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  background:
+    radial-gradient(620px 420px at 50% 42%, rgba(56, 181, 147, 0.11), transparent 68%),
+    radial-gradient(520px 360px at 55% 58%, rgba(56, 189, 248, 0.06), transparent 72%),
+    #0B0C0E;
+  display: flex; align-items: center; justify-content: center; overflow: hidden;
+  transition: opacity 340ms ease, transform 360ms cubic-bezier(0.22, 1, 0.36, 1), filter 340ms ease;
 }
 .boot-splash.done {
-  opacity: 0; transform: scale(1.02); pointer-events: none;
+  opacity: 0; transform: scale(1.03); filter: blur(4px); pointer-events: none;
+}
+.boot-splash-aura {
+  position: absolute; width: 320px; height: 320px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(56, 181, 147, 0.16), transparent 65%);
+  filter: blur(22px);
+  animation: bootAuraBreathe 3.2s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes bootAuraBreathe {
+  0%, 100% { transform: scale(0.92); opacity: 0.65; }
+  50% { transform: scale(1.12); opacity: 1; }
 }
 .boot-splash-card {
-  width: 300px; display: flex; flex-direction: column; align-items: center; gap: 10px;
+  position: relative; z-index: 1;
+  width: 340px; display: flex; flex-direction: column; align-items: center; gap: 12px;
+  animation: bootCardIn 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes bootCardIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.boot-splash-orb {
+  position: relative; width: 92px; height: 92px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  background: linear-gradient(155deg, #171B23, #0F1218);
+  border: 1px solid rgba(56, 181, 147, 0.34);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.boot-splash-ring {
+  position: absolute; inset: -8px; border-radius: 50%;
+  border: 2px solid rgba(56, 181, 147, 0.08);
+  border-top-color: rgba(56, 181, 147, 0.82);
+  border-right-color: rgba(56, 189, 248, 0.42);
+  animation: spin 1.9s linear infinite;
+  transform-origin: center center;
+  pointer-events: none;
 }
 .boot-splash-logo {
-  animation: bootLogoPulse 1.5s ease-in-out infinite;
+  display: flex; align-items: center; justify-content: center;
+  animation: bootLogoPulse 2.1s ease-in-out infinite;
 }
 @keyframes bootLogoPulse {
-  0%, 100% { transform: scale(1); filter: drop-shadow(0 0 10px rgba(56, 181, 147, 0.2)); }
-  50% { transform: scale(1.04); filter: drop-shadow(0 0 18px rgba(56, 181, 147, 0.45)); }
+  0%, 100% { transform: scale(1); filter: drop-shadow(0 0 10px rgba(56, 181, 147, 0.25)); }
+  50% { transform: scale(1.05); filter: drop-shadow(0 0 20px rgba(56, 181, 147, 0.52)); }
 }
 .boot-splash-title {
-  font-size: 20px; font-weight: 800; letter-spacing: -0.02em; color: #F1F3F6;
+  font-size: 24px; font-weight: 800; letter-spacing: -0.025em;
+  background: linear-gradient(135deg, #F8FAFC 25%, #8DE4CC 100%);
+  -webkit-background-clip: text; -webkit-text-fill-color: transparent;
 }
 .boot-splash-status {
   font-size: 12px; color: #98A3B3; text-align: center; min-height: 16px;
 }
 .boot-splash-track {
-  width: 220px; height: 4px; border-radius: 99px; background: #1B1F27; overflow: hidden; margin-top: 4px;
+  position: relative;
+  width: 240px; height: 5px; border-radius: 99px; background: #181C24;
+  border: 1px solid rgba(255, 255, 255, 0.05); overflow: hidden; margin-top: 2px;
 }
 .boot-splash-fill {
-  height: 100%; border-radius: 99px; background: #38B593;
+  position: relative; height: 100%; border-radius: 99px;
+  background: linear-gradient(90deg, #2C9E7F, #38B593, #5CE0BC);
   transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+.boot-splash-fill::after {
+  content: ""; position: absolute; inset: 0; width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  animation: webLoadSlide 1.15s ease-in-out infinite;
 }
 .yt-info-tabs {
   display: flex; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--border); flex-shrink: 0;
@@ -2597,4 +2689,92 @@ body.fullscreen.live-chat-open .video-controls-bar {
 }
 .tickets-empty-state code {
   padding: 1px 5px; border-radius: 4px; background: var(--surface2); color: #FBBF24;
+}
+
+/* === YT Music Escuchar juntos (WatchParty) === */
+.wp-music-panel {
+  display: flex; flex-direction: column; gap: 12px;
+  max-width: 820px; width: 100%;
+}
+.wp-music-panel.is-compact {
+  max-width: none; flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px;
+}
+.wp-music-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 12px 14px; border-radius: 12px;
+  background: var(--surface1); border: 1px solid var(--border);
+}
+.wp-music-ico {
+  width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface2));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  display: flex; align-items: center; justify-content: center;
+}
+.wp-setup-card {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px 14px; border-radius: 12px;
+  background: var(--surface1); border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+.wp-perm-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 14px; border-radius: 11px; cursor: pointer;
+  background: var(--surface1); border: 1px solid var(--border);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.wp-perm-row:hover {
+  border-color: var(--accent); background: var(--surface2);
+}
+.wp-party-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; border-radius: 11px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface1));
+  border: 1px solid color-mix(in srgb, var(--accent) 48%, var(--border));
+}
+.wp-party-banner.is-readonly {
+  background: color-mix(in srgb, #F59E0B 12%, var(--surface1));
+  border-color: color-mix(in srgb, #F59E0B 45%, var(--border));
+}
+.wp-err-line {
+  font-size: 12px; color: #FF6B81; padding: 8px 12px; border-radius: 9px;
+  background: rgba(255, 107, 129, 0.12); border: 1px solid rgba(255, 107, 129, 0.35);
+}
+.wp-friend-row {
+  display: flex; align-items: center; gap: 11px;
+  padding: 10px 12px; border-radius: 11px;
+  background: var(--surface1); border: 1px solid var(--border);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.wp-friend-row:hover {
+  background: var(--surface2); border-color: rgba(255, 255, 255, 0.18);
+}
+.wp-friend-row.joined {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface1));
+}
+.wp-readonly-badge {
+  margin-top: 10px; display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 11px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+  color: #FCD34D; background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+}
+.wp-tab-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+  box-shadow: 0 0 6px var(--accent); flex-shrink: 0;
+}
+.wp-name-card {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 12px; border-radius: 11px;
+  background: var(--surface1); border: 1px solid var(--border);
+}
+.wp-name-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.queue-row.wp-locked {
+  opacity: 0.72; cursor: default;
+}
+.queue-row.wp-locked:hover {
+  background: transparent;
+}
+.seek-slider:disabled {
+  opacity: 0.45; cursor: not-allowed;
 }

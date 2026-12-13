@@ -37,6 +37,62 @@ pub struct WebHistoryEntry {
     pub visited_at: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WatchPartyFriend {
+    pub code: String,
+    pub name: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn wp_entropy_u64() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x5A17_9E37_79B9_7F4A);
+    let pid = std::process::id() as u64;
+    let stack_addr = (&nanos as *const u64) as u64;
+    let mut x = nanos ^ pid.rotate_left(17) ^ stack_addr.rotate_right(11);
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+pub fn generate_wp_code() -> String {
+    const ALPH: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut v = wp_entropy_u64();
+    let mut suf = String::with_capacity(4);
+    for _ in 0..4 {
+        suf.push(ALPH[(v as usize) % ALPH.len()] as char);
+        v = v.rotate_right(7) ^ 0x9E37_79B9_7F4A_7C15;
+    }
+    let prefix = std::env::var("USERNAME")
+        .ok()
+        .unwrap_or_default()
+        .trim()
+        .to_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(5)
+        .collect::<String>();
+    if prefix.len() >= 2 {
+        format!("{prefix}-{suf}")
+    } else {
+        format!("SP-{suf}")
+    }
+}
+
+pub fn generate_wp_secret() -> String {
+    let a = wp_entropy_u64();
+    let b = wp_entropy_u64().rotate_left(13) ^ a.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    format!("{a:016x}{b:016x}")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LastMediaState {
@@ -154,6 +210,13 @@ pub struct PersistedState {
     pub disabled_services: Vec<String>,
     pub web_bookmarks: Vec<WebBookmark>,
     pub web_history: Vec<WebHistoryEntry>,
+    pub watchparty_relay_url: String,
+    pub watchparty_code: String,
+    pub watchparty_secret: String,
+    pub watchparty_display_name: String,
+    #[serde(default = "default_true")]
+    pub watchparty_allow_guest_control: bool,
+    pub watchparty_friends: Vec<WatchPartyFriend>,
 }
 
 impl Default for PersistedState {
@@ -189,6 +252,12 @@ impl Default for PersistedState {
             disabled_services: Vec::new(),
             web_bookmarks: Vec::new(),
             web_history: Vec::new(),
+            watchparty_relay_url: String::new(),
+            watchparty_code: String::new(),
+            watchparty_secret: String::new(),
+            watchparty_display_name: String::new(),
+            watchparty_allow_guest_control: true,
+            watchparty_friends: Vec::new(),
         }
     }
 }
@@ -263,6 +332,40 @@ fn sanitize_state(mut st: PersistedState) -> PersistedState {
         "all" | "dms" | "dms_and_channels" | "off"
     ) {
         st.discord_notify_mode = "all".to_string();
+    }
+    st.watchparty_relay_url = st.watchparty_relay_url.trim().to_string();
+    st.watchparty_code = st
+        .watchparty_code
+        .trim()
+        .to_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(24)
+        .collect();
+    if st.watchparty_code.len() < 4 {
+        st.watchparty_code = generate_wp_code();
+    }
+    st.watchparty_secret = st.watchparty_secret.trim().to_string();
+    if st.watchparty_secret.len() < 16 {
+        st.watchparty_secret = generate_wp_secret();
+    }
+    st.watchparty_display_name = st.watchparty_display_name.trim().chars().take(64).collect();
+    let mut wp_seen = std::collections::HashSet::new();
+    let own_code = st.watchparty_code.clone();
+    st.watchparty_friends.retain_mut(|f| {
+        f.code = f
+            .code
+            .trim()
+            .to_uppercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(24)
+            .collect();
+        f.name = f.name.trim().chars().take(64).collect();
+        f.code.len() >= 4 && f.code != own_code && wp_seen.insert(f.code.clone())
+    });
+    if st.watchparty_friends.len() > 80 {
+        st.watchparty_friends.truncate(80);
     }
     let mut ch_out = Vec::with_capacity(st.discord_allowed_channels.len());
     for raw in st.discord_allowed_channels {
