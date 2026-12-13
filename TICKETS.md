@@ -3,11 +3,14 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 0 · **Resueltos:** 3
+- **Pendientes:** 1 · **Resueltos:** 3
 
 ## 🔴 Tickets Pendientes
 
-*(No hay tickets pendientes en este momento.)*
+### - [ ] #T-BE-YKNL0L · [General] [Fallo / Arreglar] [Prioridad: Alta] — Actualizar app
+- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-12 21:42
+- **Detalle:**
+  al hacer el rebuild, desde el .bat o la app, se demora demaciado, quizas hacerla en segundo plano, que no se te cierre hasta que tengas el build lista y ahi se reinicie, y poner alguna barra de carga mientras se hace la build quizas,
 
 ---
 
@@ -31,6 +34,19 @@
 <!-- SWIFTPLAY_TICKETS_JSON_START
 {
   "items": [
+    {
+      "id": "T-BE-YKNL0L",
+      "title": "Actualizar app",
+      "description": "al hacer el rebuild, desde el .bat o la app, se demora demaciado, quizas hacerla en segundo plano, que no se te cierre hasta que tengas el build lista y ahi se reinicie, y poner alguna barra de carga mientras se hace la build quizas,",
+      "kind": "bug",
+      "platform": "General",
+      "priority": "high",
+      "status": "pending",
+      "author": "BenjaminAscencioVillarroel",
+      "created_at": "2026-12-12 21:42",
+      "resolved_at": "",
+      "updated_at_ms": 1797122577249
+    },
     {
       "id": "T-PC-TD787K",
       "title": "transmision discord",
