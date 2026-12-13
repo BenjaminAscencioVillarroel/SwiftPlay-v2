@@ -672,12 +672,23 @@
     }
   }
 
-  let wpApplyingRemoteSync = false;
+  let wpApplyingRemoteSyncCount = 0;
   let wpPendingStartPos = 0;
   let wpPendingPaused = false;
   let wpPrefetchedTrackId = "";
   let wpPresenceTimer = null;
   let wpHeartbeatTimer = null;
+
+  function isWpPanelVisible() {
+    return Boolean(
+      (state.platform === "ytmusic" && state.subtab === "Escuchar juntos") ||
+      (state.playerOpen && state.playerKind === "music" && state.ytmRightTab === "watchparty")
+    );
+  }
+
+  function isWpApplyingRemoteSync() {
+    return wpApplyingRemoteSyncCount > 0;
+  }
 
   function isWpGuestReadOnly() {
     const wp = state.watchparty;
@@ -783,12 +794,12 @@
       }).catch(() => {});
     };
     if (immediate) send();
-    else wpPresenceTimer = setTimeout(send, 120);
+    else wpPresenceTimer = setTimeout(send, 400);
   }
 
   function pushWpPartyAction(action = "sync") {
     const wp = state.watchparty;
-    if (!wp || !wp.connected || wpApplyingRemoteSync) return;
+    if (!wp || !wp.connected || isWpApplyingRemoteSync()) return;
     if (!wp.partyHostCode) {
       pushWpPresence(true);
       return;
@@ -839,10 +850,14 @@
 
     const rev = Number(payload.rev || 0);
     const isJoin = payload.reason === "join" || payload.action === "join";
+    const incomingHost = String(payload.host_code || "").trim().toUpperCase();
+    if (incomingHost && wp.partyHostCode && incomingHost !== wp.partyHostCode) {
+      wp.partyRev = 0;
+    }
     if (!isJoin && rev > 0 && rev <= (wp.partyRev || 0)) return;
     if (rev > 0) wp.partyRev = rev;
 
-    wp.partyHostCode = payload.host_code || wp.partyHostCode || "";
+    wp.partyHostCode = incomingHost || wp.partyHostCode || "";
     wp.partyHostName = payload.host_name || wp.partyHostName || wp.partyHostCode;
     wp.partyAllowGuestControl = payload.allow_guest_control !== false;
     if (Array.isArray(payload.members)) {
@@ -850,8 +865,8 @@
     }
 
     if (!isJoin && payload.updated_by && payload.updated_by === wp.myCode) {
-      if (state.playerOpen && state.playerKind === "music") {
-        renderContent(false);
+      if (isWpPanelVisible()) {
+        rerenderMusicWpSafe();
       }
       return;
     }
@@ -859,13 +874,21 @@
     const st = payload.state;
     if (!st || !st.video_id) {
       renderBottomBar();
-      if ((state.platform === "ytmusic" && state.subtab === "Escuchar juntos") || (state.playerOpen && state.playerKind === "music")) {
-        renderContent(false);
+      if (isWpPanelVisible()) {
+        rerenderMusicWpSafe();
       }
       return;
     }
 
-    wpApplyingRemoteSync = true;
+    wpApplyingRemoteSyncCount += 1;
+    let released = false;
+    const releaseSync = (delayMs = 200) => {
+      if (released) return;
+      released = true;
+      setTimeout(() => {
+        wpApplyingRemoteSyncCount = Math.max(0, wpApplyingRemoteSyncCount - 1);
+      }, delayMs);
+    };
     try {
       if (Array.isArray(st.queue) && st.queue.length) {
         const mappedQueue = st.queue
@@ -887,7 +910,9 @@
       }
 
       const nowSec = Date.now() / 1000;
-      const elapsed = st.paused ? 0 : Math.max(0, Math.min(3600, nowSec - Number(st.updated_at || nowSec)));
+      const rawElapsed = st.paused ? 0 : Math.max(0, nowSec - Number(st.updated_at || nowSec));
+      const maxElapsed = isJoin ? Math.max(0, Number(st.duration_sec || 600)) : 8;
+      const elapsed = Math.min(maxElapsed, rawElapsed);
       const dur = Number(st.duration_sec || 0);
       let expectedPos = Math.max(0, Number(st.pos || 0) + elapsed);
       if (dur > 0) expectedPos = Math.min(dur, expectedPos);
@@ -907,14 +932,20 @@
         };
         wpPendingStartPos = expectedPos;
         wpPendingPaused = Boolean(st.paused);
-        resolveAndPlayMusic(targetTrack, {
+        const p = resolveAndPlayMusic(targetTrack, {
           fromQueue: true,
           preserveView: true,
           fromWpSync: true,
           targetPos: expectedPos,
           targetPaused: Boolean(st.paused),
         });
+        if (p && typeof p.finally === "function") {
+          p.finally(() => releaseSync(250));
+        } else {
+          releaseSync(450);
+        }
       } else {
+        const prevPaused = state.musicPaused;
         state.musicPaused = Boolean(st.paused);
         syncMusicElementState({ fromWpSync: true });
         const aud = document.getElementById("sp-music-audio");
@@ -927,13 +958,16 @@
             updateMusicProgressDom();
           }
         }
-        renderBottomBar();
-        if (state.playerOpen && state.playerKind === "music") renderContent(false);
+        if (prevPaused !== state.musicPaused) {
+          renderBottomBar();
+        }
+        if (isWpPanelVisible()) {
+          rerenderMusicWpSafe();
+        }
+        releaseSync(250);
       }
-    } finally {
-      setTimeout(() => {
-        wpApplyingRemoteSync = false;
-      }, 350);
+    } catch (_) {
+      releaseSync(200);
     }
   }
 
@@ -4912,14 +4946,31 @@
       const p = ev && ev.payload;
       if (!p || p.deck !== "music") return;
       const wp = state.watchparty;
-      if (wp.partyHostCode && p.host_code === wp.partyHostCode) {
+      const hostCode = String(p.host_code || "").trim().toUpperCase();
+      const members = Array.isArray(p.members) ? p.members : [];
+      if (hostCode && hostCode === wp.myCode) {
+        const prevRo = isWpGuestReadOnly();
+        if (members.length > 1) {
+          wp.partyHostCode = wp.myCode;
+          wp.partyHostName = getWpLocalDisplayName();
+          wp.partyAllowGuestControl = p.allow_guest_control !== false;
+          wp.partyMembers = members;
+        } else if (wp.partyHostCode === wp.myCode) {
+          wp.partyHostCode = "";
+          wp.partyHostName = "";
+          wp.partyMembers = [];
+          wp.partyRev = 0;
+        }
+        if (prevRo !== isWpGuestReadOnly()) renderBottomBar();
+        if (isWpPanelVisible()) rerenderMusicWpSafe();
+        return;
+      }
+      if (wp.partyHostCode && hostCode === wp.partyHostCode) {
         const prevRo = isWpGuestReadOnly();
         wp.partyAllowGuestControl = p.allow_guest_control !== false;
-        if (Array.isArray(p.members)) wp.partyMembers = p.members;
+        wp.partyMembers = members;
         if (prevRo !== isWpGuestReadOnly()) renderBottomBar();
-        if ((state.platform === "ytmusic" && state.subtab === "Escuchar juntos") || (state.playerOpen && state.playerKind === "music")) {
-          renderContent(false);
-        }
+        if (isWpPanelVisible()) rerenderMusicWpSafe();
       }
     });
 
@@ -7723,9 +7774,10 @@
       if (state.watchparty && state.watchparty.relayUrl) connectWatchParty(true);
     }, 1500);
     setInterval(() => {
-      if (state.watchparty && state.watchparty.connected && state.musicActive && !state.musicPaused) {
-        pushWpPresence(true);
-      }
+      const wp = state.watchparty;
+      if (!wp || !wp.connected || !state.musicActive || state.musicPaused) return;
+      if (wp.partyHostCode && wp.partyHostCode !== wp.myCode) return;
+      pushWpPresence(true);
     }, 15000);
     setInterval(pollUpdateReady, 8000);
     document.addEventListener("visibilitychange", () => {

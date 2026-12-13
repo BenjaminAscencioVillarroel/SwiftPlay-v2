@@ -100,10 +100,19 @@ fn emit_status(app: &AppHandle, connected: bool, connecting: bool, code: String,
         code,
         error,
     };
-    if let Ok(mut rt) = wp_state().lock() {
+    let should_emit = if let Ok(mut rt) = wp_state().lock() {
+        let same = rt.status.connected == payload.connected
+            && rt.status.connecting == payload.connecting
+            && rt.status.code == payload.code
+            && rt.status.error == payload.error;
         rt.status = payload.clone();
+        !same
+    } else {
+        true
+    };
+    if should_emit {
+        let _ = app.emit("wp-status", &payload);
     }
-    let _ = app.emit("wp-status", &payload);
 }
 
 fn send_json(msg: Value) -> bool {
@@ -286,18 +295,19 @@ pub async fn wp_connect(
                     });
 
                     while !stop_flag.load(Ordering::SeqCst) {
-                        match read.next().await {
-                            Some(Ok(Message::Text(txt))) => {
+                        match tokio::time::timeout(Duration::from_secs(75), read.next()).await {
+                            Ok(Some(Ok(Message::Text(txt)))) => {
                                 handle_incoming_msg(&app_bg, txt.as_str());
                             }
-                            Some(Ok(Message::Binary(bin))) => {
+                            Ok(Some(Ok(Message::Binary(bin)))) => {
                                 if let Ok(txt) = std::str::from_utf8(&bin) {
                                     handle_incoming_msg(&app_bg, txt);
                                 }
                             }
-                            Some(Ok(Message::Close(_))) | None => break,
-                            Some(Ok(_)) => {}
-                            Some(Err(_)) => break,
+                            Ok(Some(Ok(Message::Close(_)))) | Ok(None) => break,
+                            Ok(Some(Ok(_))) => {}
+                            Ok(Some(Err(_))) => break,
+                            Err(_) => break,
                         }
                     }
 
@@ -365,11 +375,12 @@ fn handle_incoming_msg(app: &AppHandle, raw: &str) {
                 emit_status(app, true, false, rt.config.code.clone(), String::new());
             }
         }
+        "pong" => {}
         "friends_snapshot" => {
             let friends = v.get("friends").cloned().unwrap_or_else(|| json!([]));
             let _ = app.emit("wp-friends", json!({ "friends": friends }));
         }
-        "friend_update" => {
+        "friend_state" | "friend_update" => {
             if let Some(friend) = v.get("friend") {
                 let _ = app.emit("wp-friend-update", json!({ "friend": friend }));
             }
