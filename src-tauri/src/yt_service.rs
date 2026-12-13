@@ -1480,7 +1480,7 @@ for line in sys.stdin:
                 ydl_pool.pop(k, None)
             last_ck_hash = ck_hash
 
-        plans = [(), ("tv", "web_safari")] if mode == "audio" else [(), ("web_safari", "tv")]
+        plans = [("web_safari",), ()] if mode == "audio" else [(), ("web_safari", "tv")]
         clean = {}
         last_exc = None
         for clients_tuple in plans:
@@ -1544,7 +1544,7 @@ fn try_warm_python_worker(
     }
     let py = find_ytdlp_python()?;
     let mut guard = {
-        let deadline = Instant::now() + Duration::from_millis(1500);
+        let deadline = Instant::now() + Duration::from_millis(2000);
         loop {
             match py_worker_slot().try_lock() {
                 Ok(g) => break g,
@@ -1616,7 +1616,7 @@ fn try_warm_python_worker(
         }
         return None;
     }
-    match w.rx.recv_timeout(Duration::from_secs(14)) {
+    match w.rx.recv_timeout(Duration::from_secs(16)) {
         Ok(line) => {
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
                 if v.get("fatal").is_some() {
@@ -1791,15 +1791,27 @@ pub(crate) fn run_ytdlp_dump(
         match py_res {
             Ok(v) if has_playable_formats(&v, audio_only) => return Ok(v),
             Err(e) => return Err(e),
-            Ok(_) => {}
+            Ok(_) => {
+                if started.elapsed() >= Duration::from_secs(12) {
+                    return Err("No se encontraron formatos reproducibles.".into());
+                }
+            }
         }
     }
 
     // Try default yt-dlp client pipeline first (works with modern JS runtime challenge solver for VOD, Live & Music)
     match run_ytdlp_cli_once(ytdlp, url, cookie_str.as_deref(), None) {
         Ok(v) if has_playable_formats(&v, audio_only) => return Ok(v),
-        Err(e) if started.elapsed() >= Duration::from_secs(10) => return Err(e),
-        _ => {}
+        Err(e) => {
+            if started.elapsed() >= Duration::from_secs(12) {
+                return Err(e);
+            }
+        }
+        Ok(_) => {
+            if started.elapsed() >= Duration::from_secs(12) {
+                return Err("No se encontraron formatos reproducibles.".into());
+            }
+        }
     }
 
     let clients_arg = if audio_only {

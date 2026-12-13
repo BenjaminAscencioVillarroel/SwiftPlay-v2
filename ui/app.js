@@ -1099,7 +1099,7 @@
       if (Number.isFinite(aud.duration) && aud.duration > 0) state.musicDurSec = aud.duration;
       updateMusicProgressDom();
       syncActiveLyricDom();
-      if (state.musicDurSec > 20 && state.musicDurSec - state.musicCurTime <= 12) {
+      if (!state.musicPaused && state.musicDurSec > 20 && state.musicDurSec - state.musicCurTime <= 10) {
         const q = Array.isArray(state.musicQueue) ? state.musicQueue : [];
         const curIdx = q.findIndex((x) => x && x.id === state.playingMusic.id);
         const nextItem = curIdx >= 0 && curIdx + 1 < q.length ? q[curIdx + 1] : null;
@@ -1653,7 +1653,7 @@
         forceRefresh: shouldForceRefresh,
       });
       const timeoutPromise = new Promise((_, rej) =>
-        setTimeout(() => rej(new Error("Tiempo de espera agotado al preparar YouTube Music.")), 25000)
+        setTimeout(() => rej(new Error("Tiempo de espera agotado al preparar YouTube Music.")), 30000)
       );
       const stream = await Promise.race([resolvePromise, timeoutPromise]);
       if (seq !== musicAudioReqSeq) return;

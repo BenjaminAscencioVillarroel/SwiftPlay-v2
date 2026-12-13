@@ -1647,6 +1647,19 @@ async fn resolve_visionos_hls_audio(video_id: &str) -> Result<CachedAudioEntry, 
         .await
         .map_err(|e| format!("Master HLS text error: {}", e))?;
 
+    let (best_audio_uri, best_score) = pick_best_hls_audio_uri(&master_text)
+        .ok_or_else(|| "Master HLS no contiene pista TYPE=AUDIO".to_string())?;
+
+    Ok(build_hls_audio_entry(
+        video_id,
+        &json,
+        best_audio_uri,
+        best_score,
+        "visionos-hls-audio",
+    ))
+}
+
+fn pick_best_hls_audio_uri(master_text: &str) -> Option<(String, i32)> {
     let mut best_audio_uri = String::new();
     let mut best_score: i32 = -1;
 
@@ -1697,9 +1710,19 @@ async fn resolve_visionos_hls_audio(video_id: &str) -> Result<CachedAudioEntry, 
     }
 
     if best_audio_uri.is_empty() {
-        return Err("Master HLS no contiene pista TYPE=AUDIO".to_string());
+        None
+    } else {
+        Some((best_audio_uri, best_score))
     }
+}
 
+fn build_hls_audio_entry(
+    video_id: &str,
+    json: &Value,
+    best_audio_uri: String,
+    best_score: i32,
+    resolver: &str,
+) -> CachedAudioEntry {
     let vd = json.pointer("/videoDetails").unwrap_or(&Value::Null);
     let title = vd
         .get("title")
@@ -1721,7 +1744,7 @@ async fn resolve_visionos_hls_audio(video_id: &str) -> Result<CachedAudioEntry, 
         .map(|v| pick_best_thumb(v, Some(video_id)))
         .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", video_id));
 
-    Ok(CachedAudioEntry {
+    CachedAudioEntry {
         created: Instant::now(),
         raw_audio_url: best_audio_uri,
         is_hls: true,
@@ -1735,8 +1758,96 @@ async fn resolve_visionos_hls_audio(video_id: &str) -> Result<CachedAudioEntry, 
         artist,
         artwork,
         duration_sec,
-        resolver: "visionos-hls-audio".to_string(),
-    })
+        resolver: resolver.to_string(),
+    }
+}
+
+async fn resolve_authenticated_safari_hls_audio(video_id: &str) -> Result<CachedAudioEntry, String> {
+    const SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15";
+    const WEB_CLIENT_VERSION: &str = "2.20250310.01.00";
+
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": WEB_CLIENT_VERSION,
+                "hl": "en",
+                "userAgent": SAFARI_UA,
+            }
+        },
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+    });
+
+    let mut req = shared_http()
+        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .timeout(Duration::from_secs(4));
+    for (k, v) in build_innertube_headers("https://www.youtube.com") {
+        if k.eq_ignore_ascii_case("user-agent") {
+            continue;
+        }
+        req = req.header(&k, &v);
+    }
+    req = req
+        .header("User-Agent", SAFARI_UA)
+        .header("X-YouTube-Client-Name", "1")
+        .header("X-YouTube-Client-Version", WEB_CLIENT_VERSION);
+
+    let resp = req
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Safari HLS player error: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Safari HLS player HTTP {}", resp.status()));
+    }
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Safari HLS JSON error: {}", e))?;
+    let status = json
+        .pointer("/playabilityStatus/status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if status != "OK" {
+        let reason = json
+            .pointer("/playabilityStatus/reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("No disponible en Safari HLS");
+        return Err(format!("Safari HLS {}: {}", status, reason));
+    }
+
+    let hls_manifest_url = json
+        .pointer("/streamingData/hlsManifestUrl")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Sin hlsManifestUrl en Safari HLS".to_string())?;
+
+    let m3u8_resp = shared_http()
+        .get(hls_manifest_url)
+        .timeout(Duration::from_secs(4))
+        .header("User-Agent", SAFARI_UA)
+        .send()
+        .await
+        .map_err(|e| format!("Safari Master HLS fetch error: {}", e))?;
+    if !m3u8_resp.status().is_success() {
+        return Err(format!("Safari Master HLS HTTP {}", m3u8_resp.status()));
+    }
+    let master_text = m3u8_resp
+        .text()
+        .await
+        .map_err(|e| format!("Safari Master HLS text error: {}", e))?;
+
+    let (best_audio_uri, best_score) = pick_best_hls_audio_uri(&master_text)
+        .ok_or_else(|| "Safari Master HLS no contiene pista TYPE=AUDIO".to_string())?;
+
+    Ok(build_hls_audio_entry(
+        video_id,
+        &json,
+        best_audio_uri,
+        best_score,
+        "safari-hls-audio",
+    ))
 }
 
 async fn resolve_ytdlp_audio(video_id: &str) -> Result<CachedAudioEntry, String> {
@@ -1932,7 +2043,7 @@ pub async fn ytm_resolve_audio(
                 }
             };
             if let Some(n) = existing {
-                let _ = tokio::time::timeout(Duration::from_secs(18), n.notified()).await;
+                let _ = tokio::time::timeout(Duration::from_secs(12), n.notified()).await;
                 {
                     let guard = audio_cache().lock().unwrap();
                     if let Some(cached) = guard.get(&vid) {
@@ -1954,11 +2065,37 @@ pub async fn ytm_resolve_audio(
         None
     };
 
-    let entry = match resolve_visionos_hls_audio(&vid).await {
-        Ok(e) => e,
-        Err(vision_err) => {
-            eprintln!("[YTM] VISIONOS fallback ({}): {}", vid, vision_err);
-            resolve_ytdlp_audio(&vid).await?
+    let entry = if is_authenticated() {
+        match resolve_authenticated_safari_hls_audio(&vid).await {
+            Ok(e) => e,
+            Err(safari_err) => {
+                eprintln!("[YTM] Safari HLS fallback ({}): {}", vid, safari_err);
+                if !is_visionos_gated() {
+                    match resolve_visionos_hls_audio(&vid).await {
+                        Ok(e) => e,
+                        Err(vision_err) => {
+                            eprintln!("[YTM] VISIONOS fallback ({}): {}", vid, vision_err);
+                            tokio::time::timeout(Duration::from_secs(20), resolve_ytdlp_audio(&vid))
+                                .await
+                                .map_err(|_| "Tiempo de espera agotado al preparar YouTube Music.".to_string())??
+                        }
+                    }
+                } else {
+                    tokio::time::timeout(Duration::from_secs(20), resolve_ytdlp_audio(&vid))
+                        .await
+                        .map_err(|_| "Tiempo de espera agotado al preparar YouTube Music.".to_string())??
+                }
+            }
+        }
+    } else {
+        match resolve_visionos_hls_audio(&vid).await {
+            Ok(e) => e,
+            Err(vision_err) => {
+                eprintln!("[YTM] VISIONOS fallback ({}): {}", vid, vision_err);
+                tokio::time::timeout(Duration::from_secs(20), resolve_ytdlp_audio(&vid))
+                    .await
+                    .map_err(|_| "Tiempo de espera agotado al preparar YouTube Music.".to_string())??
+            }
         }
     };
 
@@ -2862,5 +2999,28 @@ mod tests {
             stream.resolver,
             stream.bitrate
         );
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn debug_probe_ytm_switch() {
+        for vid in ["fWNaR-rxAic", "OpoherKhQzY"] {
+            let t0 = Instant::now();
+            match ytm_resolve_audio(vid.to_string(), Some(true)).await {
+                Ok(s) => println!(
+                    "[YTM SWITCH PROBE] vid={} ok resolver={} bitrate={} elapsed={}ms",
+                    vid,
+                    s.resolver,
+                    s.bitrate,
+                    t0.elapsed().as_millis()
+                ),
+                Err(e) => println!(
+                    "[YTM SWITCH PROBE] vid={} err={} elapsed={}ms",
+                    vid,
+                    e,
+                    t0.elapsed().as_millis()
+                ),
+            }
+        }
     }
 }
