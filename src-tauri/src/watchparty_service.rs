@@ -220,10 +220,9 @@ pub fn wp_connect(
         }
     }
 
-    emit_status(&app, false, true, clean_code.clone(), String::new());
-
     let app_bg = app.clone();
     wp_tokio_rt().spawn(async move {
+        emit_status(&app_bg, false, true, clean_code.clone(), String::new());
         let mut backoff_secs: u64 = 2;
         let _ = ws_url_check;
         while !stop_flag.load(Ordering::SeqCst) {
@@ -422,7 +421,10 @@ pub fn wp_disconnect(app: AppHandle) -> Result<bool, String> {
         .lock()
         .map(|rt| rt.config.code.clone())
         .unwrap_or_default();
-    emit_status(&app, false, false, code, String::new());
+    let app_bg = app.clone();
+    wp_tokio_rt().spawn(async move {
+        emit_status(&app_bg, false, false, code, String::new());
+    });
     Ok(true)
 }
 
