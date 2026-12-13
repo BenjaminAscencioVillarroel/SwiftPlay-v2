@@ -3,11 +3,14 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 0 · **Resueltos:** 5
+- **Pendientes:** 1 · **Resueltos:** 5
 
 ## 🔴 Tickets Pendientes
 
-*(No hay tickets pendientes en este momento.)*
+### - [ ] #T-BE-YWMS55 · [General] [Mejora / Agregar] [Prioridad: Baja] — reinicio
+- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-13 02:01
+- **Detalle:**
+  que al momento de reiniciar desde la app con el boton, que te diga si es build lopcal desde el git o si es que no hay, para tener un feedback y saber de donde son los cambios
 
 ---
 
@@ -41,6 +44,19 @@
 <!-- SWIFTPLAY_TICKETS_JSON_START
 {
   "items": [
+    {
+      "id": "T-BE-YWMS55",
+      "title": "reinicio",
+      "description": "que al momento de reiniciar desde la app con el boton, que te diga si es build lopcal desde el git o si es que no hay, para tener un feedback y saber de donde son los cambios",
+      "kind": "feature",
+      "platform": "General",
+      "priority": "low",
+      "status": "pending",
+      "author": "BenjaminAscencioVillarroel",
+      "created_at": "2026-12-13 02:01",
+      "resolved_at": "",
+      "updated_at_ms": 1797138100523
+    },
     {
       "id": "T-BE-YKVN3G",
       "title": "ajustar WP",
