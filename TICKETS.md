@@ -3,9 +3,14 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 1 · **Resueltos:** 3
+- **Pendientes:** 2 · **Resueltos:** 3
 
 ## 🔴 Tickets Pendientes
+
+### - [ ] #T-BE-YKVN3G · [WatchParty] [Mejora / Agregar] [Prioridad: Normal] — ajustar WP
+- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-12 21:47
+- **Detalle:**
+  la idea es sacar el WP que tenemos polaneado y integrarlo directamente con yt music, que sea una opcion dentro del yt music, ya que al final nunca usamos para los videos o directos por que vemos cosas distintas, que funcione bine el wp, no se trabe no bufering, que se sincronize el la cancion y la playlist, que si uno pauso se le pause al otro, y viseversa si se cambia la cancion tambien
 
 ### - [ ] #T-BE-YKNL0L · [General] [Fallo / Arreglar] [Prioridad: Alta] — Actualizar app
 - **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-12 21:42
@@ -34,6 +39,19 @@
 <!-- SWIFTPLAY_TICKETS_JSON_START
 {
   "items": [
+    {
+      "id": "T-BE-YKVN3G",
+      "title": "ajustar WP",
+      "description": "la idea es sacar el WP que tenemos polaneado y integrarlo directamente con yt music, que sea una opcion dentro del yt music, ya que al final nunca usamos para los videos o directos por que vemos cosas distintas, que funcione bine el wp, no se trabe no bufering, que se sincronize el la cancion y la playlist, que si uno pauso se le pause al otro, y viseversa si se cambia la cancion tambien",
+      "kind": "feature",
+      "platform": "WatchParty",
+      "priority": "normal",
+      "status": "pending",
+      "author": "BenjaminAscencioVillarroel",
+      "created_at": "2026-12-12 21:47",
+      "resolved_at": "",
+      "updated_at_ms": 1797122867574
+    },
     {
       "id": "T-BE-YKNL0L",
       "title": "Actualizar app",
