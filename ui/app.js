@@ -3318,7 +3318,8 @@
       requestAnimationFrame(() => syncDiscordOverlay(!state.discordHibernated, true));
     } else if (p === "gemini") {
       state.geminiClosed = false;
-      requestAnimationFrame(() => syncGeminiOverlay(true));
+      lastGemOverlaySig = "";
+      requestAnimationFrame(() => syncGeminiOverlay(true, true));
     } else if (p === "web") {
       requestAnimationFrame(() => syncWebOverlay(false));
     } else if (p === "tickets") {
@@ -4764,6 +4765,8 @@
     }
   }
 
+  let geminiOpenedListenerBound = false;
+
   function syncGeminiOverlay(openIfNeeded = false, forceSync = false) {
     const shouldShow =
       state.platform === "gemini" &&
@@ -4772,6 +4775,29 @@
       !state.userMenuOpen &&
       !state.fullscreen &&
       !state.geminiClosed;
+
+    if (!geminiOpenedListenerBound) {
+      const evApi = window.__TAURI__ && window.__TAURI__.event;
+      if (evApi && evApi.listen) {
+        geminiOpenedListenerBound = true;
+        evApi.listen("gemini-opened", (ev) => {
+          const p = ev && ev.payload;
+          state.geminiLoading = false;
+          if (p && p.ok) {
+            state.geminiMounted = true;
+            state.geminiError = "";
+            lastGemOverlaySig = "";
+            renderTopBar();
+            requestAnimationFrame(() => syncGeminiOverlay(false, true));
+          } else {
+            state.geminiMounted = false;
+            lastGemOverlaySig = "";
+            state.geminiError = String((p && p.error) || "No se pudo abrir Gemini");
+            if (state.platform === "gemini") renderAll(false);
+          }
+        });
+      }
+    }
 
     if (shouldShow) {
       ensureDiscordEventListeners();
@@ -4784,13 +4810,6 @@
         renderTopBar();
         if (state.platform === "gemini") renderContent(false);
         tauriInvoke("gemini_open", { ...rect, visible: true })
-          .then(() => {
-            state.geminiLoading = false;
-            state.geminiMounted = true;
-            lastGemOverlaySig = "";
-            renderTopBar();
-            requestAnimationFrame(() => syncGeminiOverlay(false, true));
-          })
           .catch((err) => {
             state.geminiLoading = false;
             state.geminiMounted = false;
@@ -5043,13 +5062,27 @@
       if (!p || !p.code) return;
       const code = String(p.code).trim().toUpperCase();
       if (p.found) {
-        const local = (state.watchparty.friends || []).find((x) => x.code === code);
+        const list = Array.isArray(state.watchparty.friendsLive) ? state.watchparty.friendsLive.slice() : [];
+        const idx = list.findIndex((x) => x && String(x.code || "").trim().toUpperCase() === code);
+        const prev = idx >= 0 ? list[idx] : {};
+        const nextEntry = {
+          ...prev,
+          code,
+          name: p.name ? String(p.name) : (prev.name || code),
+          avatar_url: p.avatar_url !== undefined ? String(p.avatar_url || "") : (prev.avatar_url || ""),
+          status: p.status ? String(p.status) : (prev.status || "active"),
+        };
+        if (idx >= 0) list[idx] = nextEntry;
+        else list.push(nextEntry);
+        state.watchparty.friendsLive = list;
+
+        const local = (state.watchparty.friends || []).find((x) => String(x.code || "").trim().toUpperCase() === code);
         if (local && p.name && p.name !== local.name) {
           local.name = String(p.name);
           scheduleSaveState();
-          if ((state.platform === "ytmusic" && state.subtab === "Escuchar juntos") || (state.playerOpen && state.playerKind === "music" && state.ytmRightTab === "watchparty")) {
-            rerenderMusicWpSafe();
-          }
+        }
+        if (isWpPanelVisible()) {
+          rerenderMusicWpSafe();
         }
       } else {
         showWpToast(`No se encontró ningún usuario con el código ${code}.`);

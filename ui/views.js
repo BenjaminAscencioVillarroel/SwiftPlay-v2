@@ -1500,13 +1500,16 @@
 
       const savedFriends = Array.isArray(wp.friends) ? wp.friends : [];
       const liveMap = new Map(
-        (Array.isArray(wp.friendsLive) ? wp.friendsLive : []).map((f) => [f.code, f])
+        (Array.isArray(wp.friendsLive) ? wp.friendsLive : [])
+          .filter((f) => f && f.code)
+          .map((f) => [String(f.code).trim().toUpperCase(), f])
       );
       const mergedFriends = savedFriends.map((sf) => {
-        const live = liveMap.get(sf.code);
+        const code = String(sf.code || "").trim().toUpperCase();
+        const live = liveMap.get(code);
         return {
-          code: sf.code,
-          name: (live && live.name) || sf.name || sf.code,
+          code,
+          name: (live && live.name) || sf.name || code,
           status: (live && live.status) || "offline",
           music: live ? live.music : null,
           allowGuestControl: live ? live.allow_guest_control !== false : true,

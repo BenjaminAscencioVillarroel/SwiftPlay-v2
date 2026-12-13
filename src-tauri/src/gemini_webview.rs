@@ -4,6 +4,7 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Position,
 
 pub const GEMINI_LABEL: &str = "gemini-child";
 static GEMINI_VISIBLE: AtomicBool = AtomicBool::new(false);
+static GEMINI_APPLY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 const GEMINI_URL: &str = "https://gemini.google.com/app";
 const GEMINI_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
@@ -100,7 +101,7 @@ pub fn close_gemini(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub async fn gemini_open(
+pub fn gemini_open(
     app: AppHandle,
     x: f64,
     y: f64,
@@ -113,107 +114,139 @@ pub async fn gemini_open(
     let pw = width.max(100.0);
     let ph = height.max(100.0);
 
-    if let Some(existing) = app.get_webview(GEMINI_LABEL) {
-        let _ = existing.set_bounds(Rect {
-            position: Position::Logical(LogicalPosition::new(px, py)),
-            size: Size::Logical(LogicalSize::new(pw, ph)),
-        });
-        if visible {
-            GEMINI_VISIBLE.store(true, Ordering::SeqCst);
-            let _ = existing.show();
-            crate::discord_webview::sync_zorder_for_app(&app);
-            crate::set_webview_memory_low(&existing, false);
-        } else {
-            let _ = existing.hide();
-            if GEMINI_VISIBLE.swap(false, Ordering::SeqCst) {
-                focus_main_webview(&app);
+    if app.get_webview(GEMINI_LABEL).is_some() {
+        let seq = GEMINI_APPLY_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        let app_mt = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if GEMINI_APPLY_SEQ.load(Ordering::SeqCst) != seq {
+                return;
             }
-            crate::set_webview_memory_low(&existing, true);
-            crate::sys_metrics::schedule_trim_memory_delayed(1500);
-        }
-        return Ok(true);
-    }
-
-    let app_clone = app.clone();
-    tokio::task::spawn_blocking(move || -> Result<bool, String> {
-        let win = app_clone
-            .get_window("main")
-            .ok_or_else(|| "Ventana principal no encontrada".to_string())?;
-        let parsed_url: tauri::Url = GEMINI_URL
-            .parse()
-            .map_err(|e| format!("URL inválida: {}", e))?;
-
-        let app_nav = app_clone.clone();
-        // Sin data_directory separado, WebView2 reutiliza el mismo Browser, GPU y red de "main".
-        let builder = WebviewBuilder::new(GEMINI_LABEL, WebviewUrl::External(parsed_url))
-            .user_agent(GEMINI_USER_AGENT)
-            .background_color(Color(11, 12, 14, 255))
-            .initialization_script(GEMINI_INIT_SCRIPT)
-            .on_navigation(move |url| {
-                if url.host_str() == Some("swiftplay.local") {
-                    if let Some(rest) = url.path().strip_prefix("/key/") {
-                        let key_name = rest.trim_matches('/');
-                        if !key_name.is_empty() {
-                            let _ = app_nav.emit(
-                                "discord-key",
-                                serde_json::json!({ "key": key_name }),
-                            );
-                        }
-                    }
-                    return false;
-                }
-                true
-            })
-            .on_permission_request(|_wv, kind| match kind {
-                PermissionKind::Microphone | PermissionKind::Camera => PermissionResponse::Allow,
-                _ => PermissionResponse::Default,
-            })
-            .on_new_window(|url, _features| {
-                let host = url.host_str().unwrap_or("").to_lowercase();
-                let is_google_auth = host == "gemini.google.com"
-                    || host == "accounts.google.com"
-                    || host == "accounts.youtube.com"
-                    || host == "google.com"
-                    || host.ends_with(".google.com")
-                    || host.ends_with(".gstatic.com")
-                    || host.ends_with(".googleusercontent.com");
-                if is_google_auth {
-                    NewWindowResponse::Allow
-                } else {
-                    if url.scheme() == "http" || url.scheme() == "https" {
-                        open_url_external(url.as_str());
-                    }
-                    NewWindowResponse::Deny
-                }
-            });
-
-        let child = win
-            .add_child(
-                builder,
-                LogicalPosition::new(px, py),
-                LogicalSize::new(pw, ph),
-            )
-            .map_err(|e| format!("No se pudo montar Gemini WebView: {}", e))?;
-
-        if visible {
-            GEMINI_VISIBLE.store(true, Ordering::SeqCst);
-            let _ = child.show();
-            let _ = child.set_bounds(Rect {
+            let Some(existing) = app_mt.get_webview(GEMINI_LABEL) else {
+                return;
+            };
+            let _ = existing.set_bounds(Rect {
                 position: Position::Logical(LogicalPosition::new(px, py)),
                 size: Size::Logical(LogicalSize::new(pw, ph)),
             });
-            crate::discord_webview::sync_zorder_for_app(&app_clone);
-            crate::set_webview_memory_low(&child, false);
-        } else {
-            GEMINI_VISIBLE.store(false, Ordering::SeqCst);
-            let _ = child.hide();
-            crate::set_webview_memory_low(&child, true);
-            crate::sys_metrics::schedule_trim_memory_delayed(1500);
+            if visible {
+                let was_visible = GEMINI_VISIBLE.swap(true, Ordering::SeqCst);
+                let _ = existing.show();
+                crate::discord_webview::sync_zorder_for_app(&app_mt);
+                if !was_visible {
+                    crate::set_webview_memory_low(&existing, false);
+                }
+            } else {
+                let _ = existing.hide();
+                if GEMINI_VISIBLE.swap(false, Ordering::SeqCst) {
+                    focus_main_webview(&app_mt);
+                    crate::set_webview_memory_low(&existing, true);
+                    crate::sys_metrics::schedule_trim_memory_delayed(1500);
+                }
+            }
+        });
+        return Ok(true);
+    }
+
+    let app_bg = app.clone();
+    std::thread::spawn(move || {
+        let result = (|| -> Result<(), String> {
+            let win = app_bg
+                .get_window("main")
+                .ok_or_else(|| "Ventana principal no encontrada".to_string())?;
+            let parsed_url: tauri::Url = GEMINI_URL
+                .parse()
+                .map_err(|e| format!("URL inválida: {}", e))?;
+
+            let app_nav = app_bg.clone();
+            // Sin data_directory separado, WebView2 reutiliza el mismo Browser, GPU y red de "main".
+            let builder = WebviewBuilder::new(GEMINI_LABEL, WebviewUrl::External(parsed_url))
+                .user_agent(GEMINI_USER_AGENT)
+                .background_color(Color(11, 12, 14, 255))
+                .initialization_script(GEMINI_INIT_SCRIPT)
+                .on_navigation(move |url| {
+                    if url.host_str() == Some("swiftplay.local") {
+                        if let Some(rest) = url.path().strip_prefix("/key/") {
+                            let key_name = rest.trim_matches('/');
+                            if !key_name.is_empty() {
+                                let _ = app_nav.emit(
+                                    "discord-key",
+                                    serde_json::json!({ "key": key_name }),
+                                );
+                            }
+                        }
+                        return false;
+                    }
+                    true
+                })
+                .on_permission_request(|_wv, kind| match kind {
+                    PermissionKind::Microphone | PermissionKind::Camera => PermissionResponse::Allow,
+                    _ => PermissionResponse::Default,
+                })
+                .on_new_window(|url, _features| {
+                    let host = url.host_str().unwrap_or("").to_lowercase();
+                    let is_google_auth = host == "gemini.google.com"
+                        || host == "accounts.google.com"
+                        || host == "accounts.youtube.com"
+                        || host == "google.com"
+                        || host.ends_with(".google.com")
+                        || host.ends_with(".gstatic.com")
+                        || host.ends_with(".googleusercontent.com");
+                    if is_google_auth {
+                        NewWindowResponse::Allow
+                    } else {
+                        if url.scheme() == "http" || url.scheme() == "https" {
+                            open_url_external(url.as_str());
+                        }
+                        NewWindowResponse::Deny
+                    }
+                });
+
+            let child = win
+                .add_child(
+                    builder,
+                    LogicalPosition::new(px, py),
+                    LogicalSize::new(pw, ph),
+                )
+                .map_err(|e| format!("No se pudo montar Gemini WebView: {}", e))?;
+
+            let seq = GEMINI_APPLY_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+            let app_mt = app_bg.clone();
+            let _ = app_bg.run_on_main_thread(move || {
+                if GEMINI_APPLY_SEQ.load(Ordering::SeqCst) != seq {
+                    return;
+                }
+                if visible {
+                    GEMINI_VISIBLE.store(true, Ordering::SeqCst);
+                    let _ = child.show();
+                    let _ = child.set_bounds(Rect {
+                        position: Position::Logical(LogicalPosition::new(px, py)),
+                        size: Size::Logical(LogicalSize::new(pw, ph)),
+                    });
+                    crate::discord_webview::sync_zorder_for_app(&app_mt);
+                    crate::set_webview_memory_low(&child, false);
+                } else {
+                    GEMINI_VISIBLE.store(false, Ordering::SeqCst);
+                    let _ = child.hide();
+                    crate::set_webview_memory_low(&child, true);
+                    crate::sys_metrics::schedule_trim_memory_delayed(1500);
+                }
+            });
+            Ok(())
+        })();
+
+        match result {
+            Ok(()) => {
+                let _ = app_bg.emit("gemini-opened", serde_json::json!({ "ok": true }));
+            }
+            Err(e) => {
+                let _ = app_bg.emit(
+                    "gemini-opened",
+                    serde_json::json!({ "ok": false, "error": e }),
+                );
+            }
         }
-        Ok(true)
-    })
-    .await
-    .map_err(|e| format!("Error montando Gemini WebView: {}", e))?
+    });
+    Ok(true)
 }
 
 #[tauri::command]
@@ -225,26 +258,42 @@ pub fn gemini_set_bounds(
     height: f64,
     visible: bool,
 ) -> Result<bool, String> {
-    let Some(wv) = app.get_webview(GEMINI_LABEL) else {
+    if app.get_webview(GEMINI_LABEL).is_none() {
         return Ok(false);
-    };
-    if visible && width > 40.0 && height > 40.0 {
-        GEMINI_VISIBLE.store(true, Ordering::SeqCst);
-        let _ = wv.set_bounds(Rect {
-            position: Position::Logical(LogicalPosition::new(x.max(0.0), y.max(0.0))),
-            size: Size::Logical(LogicalSize::new(width.max(100.0), height.max(100.0))),
-        });
-        let _ = wv.show();
-        crate::discord_webview::sync_zorder_for_app(&app);
-        crate::set_webview_memory_low(&wv, false);
-    } else {
-        let _ = wv.hide();
-        if GEMINI_VISIBLE.swap(false, Ordering::SeqCst) {
-            focus_main_webview(&app);
-        }
-        crate::set_webview_memory_low(&wv, true);
-        crate::sys_metrics::schedule_trim_memory_delayed(1500);
     }
+    let seq = GEMINI_APPLY_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let rx = x.max(0.0);
+    let ry = y.max(0.0);
+    let rw = width.max(100.0);
+    let rh = height.max(100.0);
+    let app_mt = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if GEMINI_APPLY_SEQ.load(Ordering::SeqCst) != seq {
+            return;
+        }
+        let Some(wv) = app_mt.get_webview(GEMINI_LABEL) else {
+            return;
+        };
+        if visible && width > 40.0 && height > 40.0 {
+            let was_visible = GEMINI_VISIBLE.swap(true, Ordering::SeqCst);
+            let _ = wv.set_bounds(Rect {
+                position: Position::Logical(LogicalPosition::new(rx, ry)),
+                size: Size::Logical(LogicalSize::new(rw, rh)),
+            });
+            let _ = wv.show();
+            crate::discord_webview::sync_zorder_for_app(&app_mt);
+            if !was_visible {
+                crate::set_webview_memory_low(&wv, false);
+            }
+        } else {
+            let _ = wv.hide();
+            if GEMINI_VISIBLE.swap(false, Ordering::SeqCst) {
+                focus_main_webview(&app_mt);
+                crate::set_webview_memory_low(&wv, true);
+                crate::sys_metrics::schedule_trim_memory_delayed(1500);
+            }
+        }
+    });
     Ok(true)
 }
 

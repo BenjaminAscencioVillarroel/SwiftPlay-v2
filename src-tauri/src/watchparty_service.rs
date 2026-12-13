@@ -39,6 +39,18 @@ struct WpRuntime {
 }
 
 static WP_RUNTIME: OnceLock<Mutex<WpRuntime>> = OnceLock::new();
+static WP_TOKIO_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+fn wp_tokio_rt() -> &'static tokio::runtime::Runtime {
+    WP_TOKIO_RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("wp-relay-rt")
+            .enable_all()
+            .build()
+            .expect("watchparty tokio runtime")
+    })
+}
 
 fn wp_state() -> &'static Mutex<WpRuntime> {
     WP_RUNTIME.get_or_init(|| {
@@ -159,7 +171,7 @@ pub fn wp_get_status() -> WpStatusPayload {
 }
 
 #[tauri::command]
-pub async fn wp_connect(
+pub fn wp_connect(
     app: AppHandle,
     relay_url: String,
     code: String,
@@ -211,7 +223,7 @@ pub async fn wp_connect(
     emit_status(&app, false, true, clean_code.clone(), String::new());
 
     let app_bg = app.clone();
-    tauri::async_runtime::spawn(async move {
+    wp_tokio_rt().spawn(async move {
         let mut backoff_secs: u64 = 2;
         let _ = ws_url_check;
         while !stop_flag.load(Ordering::SeqCst) {
@@ -316,7 +328,6 @@ pub async fn wp_connect(
                         rt.tx = None;
                     }
                     if stop_flag.load(Ordering::SeqCst) {
-                        emit_status(&app_bg, false, false, hello_cfg.code, String::new());
                         break;
                     }
                     emit_status(
@@ -405,7 +416,7 @@ fn handle_incoming_msg(app: &AppHandle, raw: &str) {
 }
 
 #[tauri::command]
-pub async fn wp_disconnect(app: AppHandle) -> Result<bool, String> {
+pub fn wp_disconnect(app: AppHandle) -> Result<bool, String> {
     stop_existing_worker();
     let code = wp_state()
         .lock()
@@ -416,7 +427,7 @@ pub async fn wp_disconnect(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn wp_update_presence(
+pub fn wp_update_presence(
     name: Option<String>,
     allow_guest_control: Option<bool>,
     music: Option<Value>,
@@ -449,7 +460,7 @@ pub async fn wp_update_presence(
 }
 
 #[tauri::command]
-pub async fn wp_set_friends(friends: Vec<String>) -> Result<bool, String> {
+pub fn wp_set_friends(friends: Vec<String>) -> Result<bool, String> {
     let clean: Vec<String> = {
         let mut rt = wp_state().lock().map_err(|_| "Lock error".to_string())?;
         let own = rt.config.code.clone();
@@ -468,7 +479,7 @@ pub async fn wp_set_friends(friends: Vec<String>) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn wp_lookup_code(code: String) -> Result<bool, String> {
+pub fn wp_lookup_code(code: String) -> Result<bool, String> {
     let clean = sanitize_code(&code);
     if clean.len() < 4 {
         return Ok(false);
@@ -480,7 +491,7 @@ pub async fn wp_lookup_code(code: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn wp_join_music_party(host_code: String) -> Result<bool, String> {
+pub fn wp_join_music_party(host_code: String) -> Result<bool, String> {
     let clean = sanitize_code(&host_code);
     if clean.len() < 4 {
         return Err("Código de sala inválido.".to_string());
@@ -493,7 +504,7 @@ pub async fn wp_join_music_party(host_code: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn wp_leave_music_party() -> Result<bool, String> {
+pub fn wp_leave_music_party() -> Result<bool, String> {
     Ok(send_json(json!({
         "type": "leave_party",
         "deck": "music",
@@ -501,7 +512,7 @@ pub async fn wp_leave_music_party() -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn wp_party_sync(
+pub fn wp_party_sync(
     host_code: String,
     action: String,
     music: Value,
