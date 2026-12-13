@@ -3168,9 +3168,9 @@
         state.discordTheater = false;
         document.body.classList.remove("dc-theater");
         if (state.fullscreen || fsTransitioning) setFullscreen(false);
-        if (prevPlat === "discord") syncDiscordOverlay(false);
-        if (prevPlat === "gemini") syncGeminiOverlay(false);
-        if (prevPlat === "web") syncWebOverlay(false);
+        if (p !== "discord" && state.discordMounted) syncDiscordOverlay(false);
+        if (p !== "gemini" && state.geminiMounted) syncGeminiOverlay(false);
+        if (p !== "web" && anyWebMounted()) syncWebOverlay(false);
         renderAll(animate);
         return;
       }
@@ -3207,13 +3207,13 @@
         state.tickets.draft.platform = state.ticketsLastPlat;
       }
     }
-    if (prevPlat === "discord" && p !== "discord") {
+    if (p !== "discord" && state.discordMounted) {
       syncDiscordOverlay(false);
     }
-    if (prevPlat === "gemini" && p !== "gemini") {
+    if (p !== "gemini" && state.geminiMounted) {
       syncGeminiOverlay(false);
     }
-    if (prevPlat === "web" && p !== "web") {
+    if (p !== "web" && anyWebMounted()) {
       syncWebOverlay(false);
     }
 
@@ -3610,6 +3610,9 @@
     state.theater = false;
     document.body.classList.remove("theater");
     renderAll(true);
+    if (state.discordMounted || state.geminiMounted || anyWebMounted()) {
+      syncDiscordOverlay(false);
+    }
     if (state.ytmRightTab === "lyrics" && state.playingMusic) {
       ensureYtmLyrics(state.playingMusic, false);
       requestAnimationFrame(() => syncActiveLyricDom(true));
@@ -4694,9 +4697,7 @@
         state.discordLoading = false;
         state.discordMounted = true;
         renderTopBar();
-        if (state.platform === "discord") {
-          requestAnimationFrame(() => syncDiscordOverlay(false));
-        }
+        requestAnimationFrame(() => syncDiscordOverlay(false));
       })
       .catch(() => {
         state.discordLoading = false;
@@ -5339,6 +5340,8 @@
     }).catch(() => {});
   }
 
+  let lastOverlaySyncKey = "";
+
   function renderAll(animate = false) {
     applyTheme();
     renderRail();
@@ -5346,6 +5349,11 @@
     renderBottomBar();
     renderContent(animate);
     renderModal();
+    const ovKey = `${state.platform}|${state.playerOpen ? 1 : 0}|${state.modal ? 1 : 0}|${state.userMenuOpen ? 1 : 0}|${state.fullscreen ? 1 : 0}|${state.discordHibernated ? 1 : 0}`;
+    if (ovKey !== lastOverlaySyncKey) {
+      lastOverlaySyncKey = ovKey;
+      syncDiscordOverlay(false);
+    }
   }
 
   function stepMusic(dir) {
