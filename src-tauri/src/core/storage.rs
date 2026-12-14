@@ -226,6 +226,8 @@ pub struct PersistedState {
     pub watchparty_code: String,
     pub watchparty_secret: String,
     pub watchparty_display_name: String,
+    pub watchparty_username: String,
+    pub watchparty_token: String,
     #[serde(default = "default_true")]
     pub watchparty_allow_guest_control: bool,
     pub watchparty_friends: Vec<WatchPartyFriend>,
@@ -270,6 +272,8 @@ impl Default for PersistedState {
             watchparty_code: String::new(),
             watchparty_secret: String::new(),
             watchparty_display_name: String::new(),
+            watchparty_username: String::new(),
+            watchparty_token: String::new(),
             watchparty_allow_guest_control: true,
             watchparty_friends: Vec::new(),
         }
@@ -375,6 +379,14 @@ fn sanitize_state(mut st: PersistedState) -> PersistedState {
         st.watchparty_secret = generate_wp_secret();
     }
     st.watchparty_display_name = st.watchparty_display_name.trim().chars().take(64).collect();
+    st.watchparty_username = st
+        .watchparty_username
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(20)
+        .collect();
+    st.watchparty_token = st.watchparty_token.trim().chars().take(128).collect();
     let mut wp_seen = std::collections::HashSet::new();
     let own_code = st.watchparty_code.clone();
     st.watchparty_friends.retain_mut(|f| {
@@ -387,7 +399,7 @@ fn sanitize_state(mut st: PersistedState) -> PersistedState {
             .take(24)
             .collect();
         f.name = f.name.trim().chars().take(64).collect();
-        f.code.len() >= 4 && f.code != own_code && wp_seen.insert(f.code.clone())
+        f.code.len() >= 3 && f.code != own_code && wp_seen.insert(f.code.clone())
     });
     if st.watchparty_friends.len() > 80 {
         st.watchparty_friends.truncate(80);

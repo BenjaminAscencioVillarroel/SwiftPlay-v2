@@ -2013,13 +2013,20 @@ pub fn run() {
             social::watchparty::wp_join_music_party,
             social::watchparty::wp_leave_music_party,
             social::watchparty::wp_party_sync,
+            social::watchparty::wp_register,
+            social::watchparty::wp_login,
+            social::watchparty::wp_logout,
+            social::watchparty::wp_check_username,
+            social::watchparty::wp_relay_health,
             core::hotkeys::update_global_hotkeys
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar SwiftPlay v2");
 
-    if let Some(pf) = port_file_path() {
-        let _ = fs::remove_file(pf);
+    if !is_test_instance() {
+        if let Some(pf) = port_file_path() {
+            let _ = fs::remove_file(pf);
+        }
     }
 }
 

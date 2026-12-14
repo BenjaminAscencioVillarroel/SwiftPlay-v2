@@ -16,11 +16,23 @@ pub struct WpConnectConfig {
     pub relay_url: String,
     pub code: String,
     pub secret: String,
+    pub username: String,
     pub name: String,
     pub avatar_url: String,
     pub friends: Vec<String>,
     pub allow_guest_control: bool,
     pub music: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WpAuthResponse {
+    pub ok: bool,
+    pub username: String,
+    pub code: String,
+    pub token: String,
+    pub friends: Vec<String>,
+    pub error: String,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -96,13 +108,59 @@ pub fn normalize_relay_ws_url(raw: &str) -> Result<String, String> {
     Ok(parsed.to_string())
 }
 
-fn build_ws_connect_url(relay_url: &str, code: &str, secret: &str) -> Result<String, String> {
+pub fn normalize_relay_http_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Ingresa la URL del servidor WatchParty.".to_string());
+    }
+    let with_scheme = if trimmed.starts_with("wss://") {
+        format!("https://{}", &trimmed["wss://".len()..])
+    } else if trimmed.starts_with("ws://") {
+        format!("http://{}", &trimmed["ws://".len()..])
+    } else if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+
+    let mut parsed = Url::parse(&with_scheme).map_err(|e| format!("URL inválida: {e}"))?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        let _ = parsed.set_scheme("https");
+    }
+    let without_ws = {
+        let trimmed_path = parsed.path().trim_end_matches('/');
+        trimmed_path
+            .strip_suffix("/ws")
+            .unwrap_or(trimmed_path)
+            .trim_end_matches('/')
+            .to_string()
+    };
+    parsed.set_path(&without_ws);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Ok(parsed.to_string().trim_end_matches('/').to_string())
+}
+
+fn build_ws_connect_url(
+    relay_url: &str,
+    code: &str,
+    secret: &str,
+    username: Option<&str>,
+) -> Result<String, String> {
     let base = normalize_relay_ws_url(relay_url)?;
     let mut parsed = Url::parse(&base).map_err(|e| format!("URL inválida: {e}"))?;
-    parsed
-        .query_pairs_mut()
-        .append_pair("code", &code.trim().to_ascii_uppercase())
-        .append_pair("secret", secret.trim());
+    if let Some(u) = username.map(str::trim).filter(|s| !s.is_empty()) {
+        parsed
+            .query_pairs_mut()
+            .append_pair("user", u)
+            .append_pair("token", secret.trim());
+    } else {
+        parsed
+            .query_pairs_mut()
+            .append_pair("code", &code.trim().to_ascii_uppercase())
+            .append_pair("secret", secret.trim());
+    }
     Ok(parsed.to_string())
 }
 
@@ -150,6 +208,38 @@ fn sanitize_code(raw: &str) -> String {
         .collect()
 }
 
+fn is_valid_wp_username(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let len = trimmed.len();
+    (3..=20).contains(&len)
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn wp_http_client() -> Result<reqwest::Client, String> {
+    crate::ensure_rustls_provider();
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| format!("No se pudo inicializar cliente HTTP WatchParty: {e}"))
+}
+
+fn format_wp_http_error(status: reqwest::StatusCode, body: &str) -> String {
+    if status.as_u16() == 404 {
+        return "El servidor WatchParty aún no está actualizado con el sistema de cuentas (404). Despliega watchparty_relay/src/index.js en Cloudflare.".to_string();
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(err) = v.get("error").and_then(|x| x.as_str()) {
+            let clean = err.trim();
+            if !clean.is_empty() {
+                return clean.to_string();
+            }
+        }
+    }
+    format!("Error del servidor WatchParty ({})", status.as_u16())
+}
+
 fn stop_existing_worker() {
     if let Ok(mut rt) = wp_state().lock() {
         if let Some(flag) = rt.stop_flag.take() {
@@ -182,28 +272,48 @@ pub fn wp_connect(
     friends: Vec<String>,
     allow_guest_control: bool,
     music: Option<Value>,
+    username: Option<String>,
 ) -> Result<bool, String> {
-    let clean_code = sanitize_code(&code);
-    if clean_code.len() < 4 {
-        return Err("Código WatchParty inválido.".to_string());
+    let clean_username = username
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(20).collect::<String>())
+        .unwrap_or_default();
+    if !clean_username.is_empty() && !is_valid_wp_username(&clean_username) {
+        return Err("Usuario WatchParty inválido.".to_string());
+    }
+    let clean_code = if clean_username.is_empty() {
+        sanitize_code(&code)
+    } else {
+        sanitize_code(&clean_username)
+    };
+    if clean_code.len() < 3 {
+        return Err("Código o usuario WatchParty inválido.".to_string());
     }
     let clean_secret = secret.trim().to_string();
     if clean_secret.len() < 16 {
         return Err("Credencial local inválida.".to_string());
     }
-    let ws_url_check = build_ws_connect_url(&relay_url, &clean_code, &clean_secret)?;
+    let ws_url_check = build_ws_connect_url(
+        &relay_url,
+        &clean_code,
+        &clean_secret,
+        (!clean_username.is_empty()).then_some(clean_username.as_str()),
+    )?;
     let _ = ws_url_check;
 
     let clean_friends: Vec<String> = friends
         .into_iter()
         .map(|f| sanitize_code(&f))
-        .filter(|f| f.len() >= 4 && f != &clean_code)
+        .filter(|f| f.len() >= 3 && f != &clean_code)
         .collect();
 
     let cfg = WpConnectConfig {
         relay_url: relay_url.trim().to_string(),
         code: clean_code.clone(),
         secret: clean_secret,
+        username: clean_username,
         name: name.trim().chars().take(64).collect(),
         avatar_url: avatar_url.unwrap_or_default().trim().chars().take(512).collect(),
         friends: clean_friends,
@@ -235,7 +345,12 @@ pub fn wp_connect(
                         .map(|rt| rt.config.clone())
                         .unwrap_or_default()
                 };
-                let ws_url = match build_ws_connect_url(&cur_cfg.relay_url, &cur_cfg.code, &cur_cfg.secret) {
+                let ws_url = match build_ws_connect_url(
+                    &cur_cfg.relay_url,
+                    &cur_cfg.code,
+                    &cur_cfg.secret,
+                    (!cur_cfg.username.is_empty()).then_some(cur_cfg.username.as_str()),
+                ) {
                     Ok(u) => u,
                     Err(e) => {
                         crate::append_app_log("WATCHPARTY", &format!("url err={e}"));
@@ -358,6 +473,26 @@ pub fn wp_connect(
                         );
                     }
                     Ok(Err(e)) => {
+                        let is_auth_err = matches!(
+                            e,
+                            tokio_tungstenite::tungstenite::Error::Http(ref resp)
+                                if resp.status().as_u16() == 401
+                        ) || e.to_string().contains("401");
+                        if is_auth_err {
+                            crate::append_app_log("WATCHPARTY", &format!("auth expired/invalid err={e}"));
+                            if stop_flag.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            let _ = app_bg.emit("wp-auth-expired", json!({ "username": cur_cfg.username, "code": cur_cfg.code }));
+                            emit_status(
+                                &app_bg,
+                                false,
+                                false,
+                                cur_cfg.code,
+                                "Sesión WatchParty inválida o expirada. Inicia sesión de nuevo.".to_string(),
+                            );
+                            break;
+                        }
                         crate::append_app_log("WATCHPARTY", &format!("connect err={e}"));
                         if stop_flag.load(Ordering::SeqCst) {
                             break;
@@ -503,7 +638,7 @@ pub async fn wp_set_friends(friends: Vec<String>) -> Result<bool, String> {
         let list: Vec<String> = friends
             .into_iter()
             .map(|f| sanitize_code(&f))
-            .filter(|f| f.len() >= 4 && f != &own)
+            .filter(|f| f.len() >= 3 && f != &own)
             .collect();
         rt.config.friends = list.clone();
         list
@@ -517,7 +652,7 @@ pub async fn wp_set_friends(friends: Vec<String>) -> Result<bool, String> {
 #[tauri::command]
 pub async fn wp_lookup_code(code: String) -> Result<bool, String> {
     let clean = sanitize_code(&code);
-    if clean.len() < 4 {
+    if clean.len() < 3 {
         return Ok(false);
     }
     Ok(send_json(json!({
@@ -529,8 +664,8 @@ pub async fn wp_lookup_code(code: String) -> Result<bool, String> {
 #[tauri::command]
 pub async fn wp_join_music_party(host_code: String) -> Result<bool, String> {
     let clean = sanitize_code(&host_code);
-    if clean.len() < 4 {
-        return Err("Código de sala inválido.".to_string());
+    if clean.len() < 3 {
+        return Err("Código o usuario de sala inválido.".to_string());
     }
     Ok(send_json(json!({
         "type": "join_party",
@@ -554,7 +689,7 @@ pub async fn wp_party_sync(
     music: Value,
 ) -> Result<bool, String> {
     let clean_host = sanitize_code(&host_code);
-    if clean_host.len() < 4 {
+    if clean_host.len() < 3 {
         return Ok(false);
     }
     Ok(send_json(json!({
@@ -564,6 +699,159 @@ pub async fn wp_party_sync(
         "action": action,
         "state": music,
     })))
+}
+
+#[tauri::command]
+pub async fn wp_register(
+    relay_url: String,
+    username: String,
+    password: String,
+) -> Result<WpAuthResponse, String> {
+    let clean_user = username.trim().to_string();
+    if !is_valid_wp_username(&clean_user) {
+        return Err("Usa entre 3 y 20 caracteres (letras, números, _ o -).".to_string());
+    }
+    if password.len() < 6 || password.len() > 72 {
+        return Err("La contraseña debe tener entre 6 y 72 caracteres.".to_string());
+    }
+    let base = normalize_relay_http_url(&relay_url)?;
+    let endpoint = format!("{base}/api/register");
+    let client = wp_http_client()?;
+    let resp = client
+        .post(&endpoint)
+        .json(&json!({ "username": clean_user, "password": password }))
+        .send()
+        .await
+        .map_err(|e| format!("No se pudo conectar con el servidor WatchParty: {e}"))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format_wp_http_error(status, &body));
+    }
+    let parsed: WpAuthResponse = serde_json::from_str(&body)
+        .map_err(|_| "Respuesta inválida del servidor WatchParty.".to_string())?;
+    if !parsed.ok || parsed.token.is_empty() {
+        return Err(if !parsed.error.is_empty() {
+            parsed.error
+        } else {
+            "No se pudo completar el registro.".to_string()
+        });
+    }
+    crate::append_app_log("WATCHPARTY", &format!("register ok user={}", parsed.username));
+    Ok(parsed)
+}
+
+#[tauri::command]
+pub async fn wp_login(
+    relay_url: String,
+    username: String,
+    password: String,
+) -> Result<WpAuthResponse, String> {
+    let clean_user = username.trim().to_string();
+    if !is_valid_wp_username(&clean_user) || password.is_empty() {
+        return Err("Usuario o contraseña inválidos.".to_string());
+    }
+    let base = normalize_relay_http_url(&relay_url)?;
+    let endpoint = format!("{base}/api/login");
+    let client = wp_http_client()?;
+    let resp = client
+        .post(&endpoint)
+        .json(&json!({ "username": clean_user, "password": password }))
+        .send()
+        .await
+        .map_err(|e| format!("No se pudo conectar con el servidor WatchParty: {e}"))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format_wp_http_error(status, &body));
+    }
+    let parsed: WpAuthResponse = serde_json::from_str(&body)
+        .map_err(|_| "Respuesta inválida del servidor WatchParty.".to_string())?;
+    if !parsed.ok || parsed.token.is_empty() {
+        return Err(if !parsed.error.is_empty() {
+            parsed.error
+        } else {
+            "Usuario o contraseña incorrectos.".to_string()
+        });
+    }
+    crate::append_app_log("WATCHPARTY", &format!("login ok user={}", parsed.username));
+    Ok(parsed)
+}
+
+#[tauri::command]
+pub async fn wp_logout(
+    relay_url: String,
+    username: String,
+    token: String,
+) -> Result<bool, String> {
+    stop_existing_worker();
+    let clean_user = username.trim().to_string();
+    let clean_token = token.trim().to_string();
+    if clean_user.is_empty() || clean_token.is_empty() || relay_url.trim().is_empty() {
+        return Ok(true);
+    }
+    if let Ok(base) = normalize_relay_http_url(&relay_url) {
+        if let Ok(client) = wp_http_client() {
+            let _ = client
+                .post(format!("{base}/api/logout"))
+                .json(&json!({ "username": clean_user, "token": clean_token }))
+                .send()
+                .await;
+        }
+    }
+    crate::append_app_log("WATCHPARTY", &format!("logout user={clean_user}"));
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn wp_check_username(
+    relay_url: String,
+    username: String,
+) -> Result<Value, String> {
+    let clean_user = username.trim().to_string();
+    if !is_valid_wp_username(&clean_user) {
+        return Ok(json!({
+            "ok": true,
+            "valid": false,
+            "available": false,
+            "error": "Usa entre 3 y 20 caracteres (letras, números, _ o -)."
+        }));
+    }
+    let base = normalize_relay_http_url(&relay_url)?;
+    let mut parsed_url = Url::parse(&format!("{base}/api/check-username"))
+        .map_err(|e| format!("URL inválida: {e}"))?;
+    parsed_url.query_pairs_mut().append_pair("u", &clean_user);
+    let client = wp_http_client()?;
+    let resp = client
+        .get(parsed_url.as_str())
+        .send()
+        .await
+        .map_err(|e| format!("No se pudo verificar el usuario: {e}"))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format_wp_http_error(status, &body));
+    }
+    serde_json::from_str::<Value>(&body)
+        .map_err(|_| "Respuesta inválida del servidor WatchParty.".to_string())
+}
+
+#[tauri::command]
+pub async fn wp_relay_health(relay_url: String) -> Result<Value, String> {
+    let base = normalize_relay_http_url(&relay_url)?;
+    let client = wp_http_client()?;
+    let resp = client
+        .get(format!("{base}/health"))
+        .send()
+        .await
+        .map_err(|e| format!("Sin respuesta del servidor WatchParty: {e}"))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format_wp_http_error(status, &body));
+    }
+    serde_json::from_str::<Value>(&body)
+        .map_err(|_| "Respuesta inválida del servidor WatchParty.".to_string())
 }
 
 #[cfg(test)]
@@ -579,6 +867,53 @@ mod tests {
     }
 
     #[test]
+    fn test_wp_http_url_normalization() {
+        assert_eq!(
+            normalize_relay_http_url("https://swiftplay-watchparty.nubitas.workers.dev/").unwrap(),
+            "https://swiftplay-watchparty.nubitas.workers.dev"
+        );
+        assert_eq!(
+            normalize_relay_http_url("wss://swiftplay-watchparty.nubitas.workers.dev/ws").unwrap(),
+            "https://swiftplay-watchparty.nubitas.workers.dev"
+        );
+        assert_eq!(
+            normalize_relay_http_url("swiftplay-watchparty.nubitas.workers.dev/ws/").unwrap(),
+            "https://swiftplay-watchparty.nubitas.workers.dev"
+        );
+        assert_eq!(
+            normalize_relay_http_url("ws://127.0.0.1:8787/ws").unwrap(),
+            "http://127.0.0.1:8787"
+        );
+    }
+
+    #[test]
+    fn test_wp_ws_url_account_and_legacy() {
+        let legacy = build_ws_connect_url(
+            "https://swiftplay-watchparty.nubitas.workers.dev",
+            "nuba-1234",
+            "secret_1234567890abcdef",
+            None,
+        )
+        .expect("legacy ws url");
+        assert_eq!(
+            legacy,
+            "wss://swiftplay-watchparty.nubitas.workers.dev/ws?code=NUBA-1234&secret=secret_1234567890abcdef"
+        );
+
+        let account = build_ws_connect_url(
+            "https://swiftplay-watchparty.nubitas.workers.dev/",
+            "NUBA",
+            "token_abcdef1234567890",
+            Some("NuBa"),
+        )
+        .expect("account ws url");
+        assert_eq!(
+            account,
+            "wss://swiftplay-watchparty.nubitas.workers.dev/ws?user=NuBa&token=token_abcdef1234567890"
+        );
+    }
+
+    #[test]
     #[ignore]
     fn debug_probe_wp_connect() {
         crate::ensure_rustls_provider();
@@ -586,6 +921,7 @@ mod tests {
             "https://swiftplay-watchparty.nubitas.workers.dev/",
             "TEST-RS01",
             "test_rs_secret_1234567890",
+            None,
         )
         .expect("url");
         println!("[WP_PROBE] connecting to {url}");
