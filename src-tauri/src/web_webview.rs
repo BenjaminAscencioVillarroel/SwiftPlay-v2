@@ -337,7 +337,11 @@ pub async fn web_open(
                 LogicalPosition::new(px, py),
                 LogicalSize::new(pw, ph),
             )
-            .map_err(|e| format!("No se pudo montar Web: {}", e))?;
+            .map_err(|e| {
+                crate::append_app_log("WEB", &format!("mount tab={tab_id} err={e}"));
+                format!("No se pudo montar Web: {}", e)
+            })?;
+        crate::append_app_log("WEB", &format!("mounted tab={tab_id} visible={visible}"));
 
         if visible {
             apply_active_web_tab(&app_clone, Some((tab_id, make_rect(px, py, pw, ph))));

@@ -1,5 +1,5 @@
 /**
- * Wrapper seguro sobre Tauri invoke y event.listen con trazado de errores aislado.
+ * Wrapper seguro sobre Tauri invoke y event.listen con trazado unificado por módulo.
  */
 
 export function tauriInvoke(cmd, args = {}) {
@@ -8,13 +8,16 @@ export function tauriInvoke(cmd, args = {}) {
   return api.invoke(cmd, args);
 }
 
-export function uiTrace(msg) {
+export function uiTrace(msg, moduleName = "UI") {
   try {
-    tauriInvoke("dc_js_log", { msg: String(msg || "") }).catch(() => {});
+    tauriInvoke("app_log", {
+      module: String(moduleName || "UI"),
+      msg: String(msg || ""),
+    }).catch(() => {});
   } catch (_) {}
 }
 
-export function tauriListen(event, handler) {
+export function tauriListen(event, handler, moduleName = "EVENT") {
   const evApi = window.__TAURI__ && window.__TAURI__.event;
   if (!evApi || !evApi.listen || typeof handler !== "function") {
     return Promise.resolve(() => {});
@@ -23,7 +26,10 @@ export function tauriListen(event, handler) {
     try {
       handler(ev);
     } catch (err) {
-      uiTrace(`EVENT_ERR(${event}): ${err && err.message ? err.message : String(err || "")}`);
+      uiTrace(
+        `EVENT_ERR(${event}): ${err && err.message ? err.message : String(err || "")}`,
+        moduleName
+      );
     }
   });
 }

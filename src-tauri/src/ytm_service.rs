@@ -1957,6 +1957,48 @@ async fn resolve_ytdlp_audio(video_id: &str) -> Result<CachedAudioEntry, String>
     }
 
     if best_url.is_empty() {
+        let mut mux_best_h: u64 = u64::MAX;
+        for f in formats {
+            let acodec = f.get("acodec").and_then(|v| v.as_str()).unwrap_or("none");
+            let protocol = f.get("protocol").and_then(|v| v.as_str()).unwrap_or("");
+            if acodec == "none" || protocol.contains("m3u8") {
+                continue;
+            }
+            let Some(url) = f.get("url").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            if url.is_empty() {
+                continue;
+            }
+            let h = f.get("height").and_then(|v| v.as_u64()).unwrap_or(360);
+            if h <= mux_best_h {
+                mux_best_h = h;
+                best_url = url.to_string();
+                best_is_hls = false;
+                let ext = f.get("ext").and_then(|v| v.as_str()).unwrap_or("");
+                best_mime = if ext == "webm" {
+                    "audio/webm".to_string()
+                } else {
+                    "audio/mp4".to_string()
+                };
+                best_abr = f
+                    .get("abr")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(96.0)
+                    .max(64.0) as u64;
+                best_headers.clear();
+                if let Some(hdrs) = f.get("http_headers").and_then(|h| h.as_object()) {
+                    for (k, v) in hdrs {
+                        if let Some(vs) = v.as_str() {
+                            best_headers.push((k.clone(), vs.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if best_url.is_empty() {
         return Err("No se encontró flujo de audio compatible".to_string());
     }
 
@@ -2130,24 +2172,24 @@ pub async fn ytm_resolve_audio(
         match resolve_visionos_hls_audio(&vid_resolve).await {
             Ok(e) => Ok(e),
             Err(vision_err) => {
-                crate::append_discord_log(&format!("[YTM_RS] VISIONOS_ERR vid={vid_resolve} err={vision_err}"));
+                crate::append_app_log("YTM", &format!("VISIONOS_ERR vid={vid_resolve} err={vision_err}"));
                 if is_authenticated() {
                     match resolve_authenticated_safari_hls_audio(&vid_resolve).await {
                         Ok(e) => return Ok(e),
                         Err(safari_err) => {
-                            crate::append_discord_log(&format!("[YTM_RS] SAFARI_ERR vid={vid_resolve} err={safari_err}"));
+                            crate::append_app_log("YTM", &format!("SAFARI_ERR vid={vid_resolve} err={safari_err}"));
                         }
                     }
                 }
                 match tokio::time::timeout(Duration::from_secs(12), resolve_ytdlp_audio(&vid_resolve)).await {
                     Ok(res) => {
                         if let Err(ref e) = res {
-                            crate::append_discord_log(&format!("[YTM_RS] YTDLP_ERR vid={vid_resolve} err={e}"));
+                            crate::append_app_log("YTM", &format!("YTDLP_ERR vid={vid_resolve} err={e}"));
                         }
                         res
                     }
                     Err(_) => {
-                        crate::append_discord_log(&format!("[YTM_RS] YTDLP_TIMEOUT vid={vid_resolve}"));
+                        crate::append_app_log("YTM", &format!("YTDLP_TIMEOUT vid={vid_resolve}"));
                         Err("Tiempo de espera agotado al preparar YouTube Music.".to_string())
                     }
                 }
@@ -2156,7 +2198,7 @@ pub async fn ytm_resolve_audio(
     })
     .await
     .map_err(|_| {
-        crate::append_discord_log(&format!("[YTM_RS] OUTER_TIMEOUT_18S vid={vid}"));
+        crate::append_app_log("YTM", &format!("OUTER_TIMEOUT_18S vid={vid}"));
         "Tiempo de espera agotado al preparar YouTube Music.".to_string()
     })??;
 
@@ -3066,16 +3108,12 @@ mod tests {
     #[ignore]
     async fn debug_probe_ytm_switch() {
         for vid in [
-            "a9El4d3mS1Y",
-            "7mWgZOsZpQw",
-            "pbEwVrUcZ8c",
-            "W5_JxKjetVg",
-            "zf8kaEXtTOY",
-            "hMPk5btTKgE",
-            "F4I46RFiM18",
+            "W80rrFI9b_A",
+            "b0aCDgDy_OE",
+            "fWNaR-rxAic",
         ] {
             let t0 = Instant::now();
-            match ytm_resolve_audio(vid.to_string(), Some(false)).await {
+            match ytm_resolve_audio(vid.to_string(), Some(true)).await {
                 Ok(s) => println!(
                     "[YTM SWITCH PROBE] vid={} ok resolver={} bitrate={} elapsed={}ms",
                     vid,

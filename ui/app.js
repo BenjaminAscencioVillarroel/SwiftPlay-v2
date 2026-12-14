@@ -2,6 +2,7 @@ import { tauriInvoke, tauriListen, uiTrace } from "./core/tauri.js";
 import { bus } from "./core/events.js";
 import { safeCall, safeRender } from "./core/module_boundary.js";
 import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager.js";
+import { logInfo, logWarn, logError } from "./core/logger.js";
 
 (function () {
   const SP = window.SP;
@@ -58,6 +59,8 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
     activeDeck: "music",
     playerOpen: false,
     playerKind: "video",
+    appBuildTag: "v0.1.0",
+    appBuildBranch: "",
     playerLoading: false,
     discordTheater: false,
     discordMounted: false,
@@ -878,6 +881,7 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
     wp.connecting = true;
     startWpStatusPoll();
     const friendCodes = (wp.friends || []).map((f) => f.code).filter(Boolean);
+    logInfo("WATCHPARTY", `connect_start code=${wp.myCode || ""} friends=${friendCodes.length}`);
     tauriInvoke("wp_connect", {
       relayUrl: wp.relayUrl.trim(),
       code: wp.myCode,
@@ -888,6 +892,7 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
       allowGuestControl: Boolean(wp.allowGuestControl),
       music: buildWpMusicDeckPayload(),
     }).catch((err) => {
+      logError("WATCHPARTY", `connect_err err=${String(err || "")}`);
       wp.connecting = false;
       wp.connected = false;
       wp.error = String(err || "No se pudo conectar con WatchParty");
@@ -1732,9 +1737,11 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
     }
 
     const ytmReqT0 = Date.now();
+    logInfo("YTM", `resolve_start id=${track.id} force=${Boolean(shouldForceRefresh)}`);
     try {
       const resolvePromise = invokeYtmResolveAudio(track.id, shouldForceRefresh);
       const stream = await resolvePromise;
+      logInfo("YTM", `resolve_ok id=${track.id} ms=${Date.now() - ytmReqT0} ok=${Boolean(stream)}`);
       if (seq !== musicAudioReqSeq) return;
       state.ytmAudioMeta = stream;
       let filledThumb = false;
@@ -1773,6 +1780,7 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
         }
       }
     } catch (err) {
+      logError("YTM", `resolve_err id=${track.id} ms=${Date.now() - ytmReqT0} err=${String(err || "")}`);
       dcUiTrace(`YTM_RESOLVE_ERR id=${track.id} ms=${Date.now() - ytmReqT0} err=${String(err || "")}`);
       if (seq !== musicAudioReqSeq) return;
       state.musicLoading = false;
@@ -3325,6 +3333,7 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
 
     closeActiveLiveChat();
     state.platform = p;
+    logInfo("NAV", `switchPlatform -> ${p}`);
     state.alerts.delete(p);
     if (p === "discord") {
       state.discordUnreadCount = 0;
@@ -3437,6 +3446,8 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
 
   async function resolveAndPlayYoutube(videoId) {
     const seq = ++liveStreamReqSeq;
+    const ytReqT0 = Date.now();
+    logInfo("YT", `resolve_start id=${videoId} quality=${state.defaultQuality || ""}`);
     state.playerLoading = true;
     state.playerError = "";
     renderContent(false);
@@ -3460,6 +3471,7 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
       );
       const res = await Promise.race([resolvePromise, timeoutPromise]);
       if (seq !== liveStreamReqSeq || !state.playingVideo) return;
+      logInfo("YT", `resolve_ok id=${videoId} ms=${Date.now() - ytReqT0} live=${Boolean(res && res.is_live)}`);
       state.ytMedia = res;
       state.playerLoading = false;
       state.playerError = "";
@@ -3503,6 +3515,7 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
         renderContent(false);
       }
     } catch (err) {
+      logError("YT", `resolve_err id=${videoId} ms=${Date.now() - ytReqT0} err=${String(err || "")}`);
       if (seq !== liveStreamReqSeq) return;
       state.playerLoading = false;
       state.playerError = String(err || "No se pudo reproducir el video.");
@@ -3512,6 +3525,8 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
 
   async function resolveAndPlayLive(kind, login, audioOnly) {
     const seq = ++liveStreamReqSeq;
+    const liveReqT0 = Date.now();
+    logInfo("LIVE", `resolve_start kind=${kind} login=${login} audioOnly=${Boolean(audioOnly)}`);
     state.playerLoading = true;
     state.playerError = "";
     renderContent(false);
@@ -3522,6 +3537,7 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
         : { slug: login, quality: state.defaultQuality, audioOnly };
       const res = await tauriInvoke(cmd, args);
       if (seq !== liveStreamReqSeq || !state.playingVideo) return;
+      logInfo("LIVE", `resolve_ok kind=${kind} login=${login} ms=${Date.now() - liveReqT0}`);
       state.liveStream = res;
       state.playerLoading = false;
       state.playerError = "";
@@ -3553,6 +3569,7 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
         hydrateAndConnectLiveChat(kind, res.login, res.chatroom_id || null);
       }
     } catch (err) {
+      logError("LIVE", `resolve_err kind=${kind} login=${login} ms=${Date.now() - liveReqT0} err=${String(err || "")}`);
       if (seq !== liveStreamReqSeq) return;
       state.playerLoading = false;
       state.playerError = String(err || "No se pudo iniciar el directo.");
@@ -4275,6 +4292,7 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
             return `<button type="button" class="svc-tog ${on ? "on" : "off"}" style="--svc-color:${clr}" data-toggle-svc="${p.id}" title="${esc(ttl)}" aria-label="${esc(ttl)}">${SP.platformIconSvg(p.id, on ? clr : "var(--muted)", 14)}</button>`;
           }).join("")}
         </div>
+        <span class="build-ver-pill" id="build-ver-pill" title="Compilación: ${esc(state.appBuildTag || "v0.1.0")}${state.appBuildBranch ? ` (${esc(state.appBuildBranch)})` : ""}">version: ${esc(state.appBuildTag || "v0.1.0")}</span>
         ${accountChipHtml}
         ${SP.views.winControlsHtml()}
       </div>
@@ -7910,6 +7928,16 @@ import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager
     syncDiscordNotifyCfgToBackend();
     initMiniPipDrag();
     renderAll(false);
+
+    try {
+      const binfo = await tauriInvoke("get_app_build_info");
+      const rawTag = binfo && (binfo.build_tag || binfo.tag || binfo.version);
+      if (rawTag) {
+        state.appBuildTag = String(rawTag);
+        state.appBuildBranch = String((binfo && binfo.branch) || "");
+      }
+    } catch (_) {}
+    logInfo("BOOT", `UI ready · ${state.appBuildTag}${state.appBuildBranch ? ` (${state.appBuildBranch})` : ""}`);
 
     try {
       const prof = await tauriInvoke("yt_get_account_status");

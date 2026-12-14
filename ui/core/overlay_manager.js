@@ -1,4 +1,5 @@
 import { safeCall } from "./module_boundary.js";
+import { logInfo } from "./logger.js";
 
 /**
  * Devuelve el rectángulo actual del área principal (#content-area) para posicionar WebViews hijos.
@@ -44,6 +45,7 @@ export function createOverlayManager() {
       if (!shouldShow && mounted) {
         if (forceSync || sigCache.get(id) !== "0") {
           sigCache.set(id, "0");
+          logInfo(`OVERLAY:${id}`, "hide");
           safeCall(`overlay:${id}:hide`, () => adapter.onHide(forceSync));
         }
       }
@@ -60,6 +62,7 @@ export function createOverlayManager() {
       const sig = `1|${rect.x}|${rect.y}|${rect.width}|${rect.height}${extra ? `|${extra}` : ""}`;
       if (forceSync || sig !== sigCache.get(id)) {
         sigCache.set(id, sig);
+        logInfo(`OVERLAY:${id}`, `show ${rect.width}x${rect.height}@${rect.x},${rect.y}`);
         safeCall(`overlay:${id}:show`, () => adapter.onShow(rect, forceSync));
       }
     }
@@ -90,6 +93,7 @@ export function createOverlayManager() {
       const rect = safeCall(`overlay:${id}:rect`, () => (adapter.getRect ? adapter.getRect() : getContentAreaRect()), null);
       if (!rect || rect.width < 50 || rect.height < 50) return;
       sigCache.set(id, "");
+      logInfo(`OVERLAY:${id}`, `open ${rect.width}x${rect.height}@${rect.x},${rect.y}`);
       safeCall(`overlay:${id}:open`, () => adapter.onOpen(rect, opts));
       return;
     }

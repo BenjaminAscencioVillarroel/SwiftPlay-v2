@@ -364,7 +364,67 @@ pub fn stable_toast_tag(seed: &str) -> String {
     format!("dc_{h:012x}")
 }
 
+pub fn append_app_log(module: &str, msg: &str) {
+    static APP_LOG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let lock = APP_LOG_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = lock.lock();
+    let Some(dir) = app_data_dir() else {
+        return;
+    };
+    let _ = fs::create_dir_all(&dir);
+    let log_path = dir.join("swiftplay_debug.log");
+    if let Ok(meta) = fs::metadata(&log_path) {
+        if meta.len() > 524_288 {
+            if let Ok(bytes) = fs::read(&log_path) {
+                let start = bytes.len().saturating_sub(131_072);
+                let slice = &bytes[start..];
+                let trimmed = match slice.iter().position(|&b| b == b'\n') {
+                    Some(pos) if pos + 1 < slice.len() => &slice[pos + 1..],
+                    _ => slice,
+                };
+                let _ = fs::write(&log_path, trimmed);
+            }
+        }
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs();
+    let ms = now.subsec_millis();
+    let mod_clean: String = module
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(24)
+        .collect();
+    let mod_tag = if mod_clean.is_empty() {
+        "APP".to_string()
+    } else {
+        mod_clean.to_ascii_uppercase()
+    };
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+        let clean = msg.replace('\r', " ").replace('\n', " ");
+        let _ = writeln!(f, "[{secs}.{ms:03}] [{mod_tag}] {clean}");
+    }
+}
+
+#[tauri::command]
+fn app_log(module: String, msg: String) {
+    let trimmed: String = msg.chars().take(600).collect();
+    append_app_log(&module, &trimmed);
+}
+
+#[tauri::command]
+fn get_app_build_info() -> serde_json::Value {
+    serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "build_tag": env!("SP_BUILD_TAG"),
+        "branch": env!("SP_GIT_BRANCH"),
+    })
+}
+
 pub fn append_discord_log(msg: &str) {
+    append_app_log("DISCORD", msg);
     static LOG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     let lock = LOG_LOCK.get_or_init(|| Mutex::new(()));
     let _guard = lock.lock();
@@ -1429,6 +1489,10 @@ pub fn ensure_rustls_provider() {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     ensure_rustls_provider();
+    append_app_log(
+        "BOOT",
+        &format!("start tag={} branch={}", env!("SP_BUILD_TAG"), env!("SP_GIT_BRANCH")),
+    );
     #[cfg(target_os = "windows")]
     {
         win32::set_app_user_model_id(APP_USER_MODEL_ID);
@@ -1584,6 +1648,8 @@ pub fn run() {
             trigger_update_restart,
             start_background_update,
             get_update_build_status,
+            get_app_build_info,
+            app_log,
             get_app_metrics,
             open_external_url,
             storage::load_app_state,

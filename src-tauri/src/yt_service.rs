@@ -1453,7 +1453,10 @@ def has_usable(info, mode):
         return False
     if mode == "audio":
         for f in (info.get("formats") or []):
-            if (f.get("acodec") or "none") != "none" and f.get("url"):
+            vc = f.get("vcodec") or "none"
+            ac = f.get("acodec") or "none"
+            fid = str(f.get("format_id") or "")
+            if vc == "none" and (ac != "none" or fid.startswith(("234", "233"))) and f.get("url"):
                 return True
         return False
     if info.get("is_live") and info.get("manifest_url"):
@@ -1480,7 +1483,7 @@ for line in sys.stdin:
                 ydl_pool.pop(k, None)
             last_ck_hash = ck_hash
 
-        plans = [("web_safari",), ()] if mode == "audio" else [(), ("web_safari", "tv")]
+        plans = [(), ("tv", "web_safari")] if mode == "audio" else [(), ("web_safari", "tv")]
         clean = {}
         last_exc = None
         for clients_tuple in plans:
@@ -1840,9 +1843,13 @@ pub(crate) fn has_playable_formats(info: &Value, audio_only: bool) -> bool {
     };
     if audio_only {
         return fmts.iter().any(|f| {
+            let vc = f.get("vcodec").and_then(|v| v.as_str()).unwrap_or("none");
             let ac = f.get("acodec").and_then(|v| v.as_str()).unwrap_or("none");
+            let fid = f.get("format_id").and_then(|v| v.as_str()).unwrap_or("");
             let u = f.get("url").and_then(|v| v.as_str()).unwrap_or("");
-            ac != "none" && !u.is_empty()
+            vc == "none"
+                && (ac != "none" || fid.starts_with("234") || fid.starts_with("233"))
+                && !u.is_empty()
         });
     }
     fmts.iter().any(|f| {

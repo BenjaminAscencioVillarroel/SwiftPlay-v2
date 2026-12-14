@@ -225,7 +225,7 @@ pub fn wp_connect(
             rt.config = cfg;
         }
         wp_tokio_rt().spawn(async move {
-            crate::append_discord_log(&format!("[WP] connect start code={clean_code}"));
+            crate::append_app_log("WATCHPARTY", &format!("connect start code={clean_code}"));
             emit_status(&app_bg, false, true, clean_code.clone(), String::new());
             let mut backoff_secs: u64 = 2;
             while !stop_flag.load(Ordering::SeqCst) && WP_CONNECT_GEN.load(Ordering::SeqCst) == my_gen {
@@ -238,7 +238,7 @@ pub fn wp_connect(
                 let ws_url = match build_ws_connect_url(&cur_cfg.relay_url, &cur_cfg.code, &cur_cfg.secret) {
                     Ok(u) => u,
                     Err(e) => {
-                        crate::append_discord_log(&format!("[WP] url err={e}"));
+                        crate::append_app_log("WATCHPARTY", &format!("url err={e}"));
                         emit_status(&app_bg, false, false, cur_cfg.code, e);
                         break;
                     }
@@ -248,7 +248,7 @@ pub fn wp_connect(
 
                 match tokio::time::timeout(Duration::from_secs(12), tokio_tungstenite::connect_async(&ws_url)).await {
                     Ok(Ok((ws_stream, resp))) => {
-                        crate::append_discord_log(&format!("[WP] connected status={}", resp.status()));
+                        crate::append_app_log("WATCHPARTY", &format!("connected status={}", resp.status()));
                         backoff_secs = 2;
                         let (mut write, mut read) = ws_stream.split();
                         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
@@ -323,16 +323,16 @@ pub fn wp_connect(
                                     }
                                 }
                                 Ok(Some(Ok(Message::Close(_)))) | Ok(None) => {
-                                    crate::append_discord_log("[WP] ws closed");
+                                    crate::append_app_log("WATCHPARTY", "ws closed");
                                     break;
                                 }
                                 Ok(Some(Ok(_))) => {}
                                 Ok(Some(Err(e))) => {
-                                    crate::append_discord_log(&format!("[WP] ws read err={e}"));
+                                    crate::append_app_log("WATCHPARTY", &format!("ws read err={e}"));
                                     break;
                                 }
                                 Err(_) => {
-                                    crate::append_discord_log("[WP] ws read timeout");
+                                    crate::append_app_log("WATCHPARTY", "ws read timeout");
                                     break;
                                 }
                             }
@@ -358,7 +358,7 @@ pub fn wp_connect(
                         );
                     }
                     Ok(Err(e)) => {
-                        crate::append_discord_log(&format!("[WP] connect err={e}"));
+                        crate::append_app_log("WATCHPARTY", &format!("connect err={e}"));
                         if stop_flag.load(Ordering::SeqCst) {
                             break;
                         }
@@ -371,7 +371,7 @@ pub fn wp_connect(
                         );
                     }
                     Err(_) => {
-                        crate::append_discord_log("[WP] connect timeout");
+                        crate::append_app_log("WATCHPARTY", "connect timeout");
                         if stop_flag.load(Ordering::SeqCst) {
                             break;
                         }
@@ -444,7 +444,7 @@ pub fn wp_disconnect(app: AppHandle) -> Result<bool, String> {
     let my_gen = WP_CONNECT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let app_bg = app.clone();
     std::thread::spawn(move || {
-        crate::append_discord_log("[WP] disconnect");
+        crate::append_app_log("WATCHPARTY", "disconnect");
         stop_existing_worker();
         if WP_CONNECT_GEN.load(Ordering::SeqCst) != my_gen {
             return;

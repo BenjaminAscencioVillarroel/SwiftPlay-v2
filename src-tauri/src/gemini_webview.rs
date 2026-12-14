@@ -207,7 +207,11 @@ pub fn gemini_open(
                     LogicalPosition::new(px, py),
                     LogicalSize::new(pw, ph),
                 )
-                .map_err(|e| format!("No se pudo montar Gemini WebView: {}", e))?;
+                .map_err(|e| {
+                    crate::append_app_log("GEMINI", &format!("mount err={e}"));
+                    format!("No se pudo montar Gemini WebView: {}", e)
+                })?;
+            crate::append_app_log("GEMINI", &format!("mounted visible={visible}"));
 
             let seq = GEMINI_APPLY_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
             let app_mt = app_bg.clone();
