@@ -35,13 +35,17 @@ export function renderPlayerView(state, animate) {
     let rightBodyHtml = "";
     let rightSubText = "";
     if (rightTab === "watchparty") {
+      const wpAuth = Boolean(wp.username && wp.token);
+      const myWpCode = (wp.username ? wp.username.trim().toUpperCase() : String(wp.myCode || "").trim().toUpperCase());
       const inParty = Boolean(wp.partyHostCode);
-      const curWpName = (wp.displayName && wp.displayName.trim()) || (state.ytAccount && state.ytAccount.authenticated && state.ytAccount.name) || wp.myCode || "SwiftPlay";
-      rightSubText = inParty
-        ? (wp.partyHostCode === wp.myCode
-          ? `Anfitrión · ${(wp.partyMembers || []).length || 1} en sala`
-          : `En sala de ${wp.partyHostName || wp.partyHostCode} · ${wpReadOnly ? "Solo escuchar" : "Control compartido"}`)
-        : (wp.connected ? `Conectado como ${curWpName} (${wp.myCode || "SwiftPlay"})` : "Sincroniza canciones y playlist en vivo");
+      const curWpName = (wp.username && wp.username.trim()) || (wp.displayName && wp.displayName.trim()) || myWpCode || "SwiftPlay";
+      rightSubText = !wpAuth
+        ? "Inicia sesión o crea tu usuario para escuchar juntos"
+        : inParty
+          ? (wp.partyHostCode === myWpCode
+            ? `Anfitrión · ${(wp.partyMembers || []).length || 1} en sala`
+            : `En sala de ${wp.partyHostName || wp.partyHostCode} · ${wpReadOnly ? "Solo escuchar" : "Control compartido"}`)
+          : (wp.connected ? `Conectado como @${curWpName}` : "Sincroniza canciones y playlist en vivo");
       rightBodyHtml = renderMusicWatchPartyPanel(state, true);
     } else if (rightTab === "lyrics") {
       rightSubText = (!lyrForCurrent || lyr.loading)

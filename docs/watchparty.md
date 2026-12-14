@@ -1,0 +1,64 @@
+# Módulo: WatchParty (`watchparty`)
+
+Documentación técnica de **Escuchar juntos** en YT Music: cuentas únicas en Cloudflare Worker + Durable Object, cliente WebSocket/HTTP en Rust, controlador modular ES en el frontend e instancia de pruebas aislada (`--wp-test`).
+
+---
+
+## 1. Dónde está el código
+
+| Capa | Archivo | Responsabilidad |
+|---|---|---|
+| Relay Cloudflare | [`watchparty_relay/src/index.js`](../watchparty_relay/src/index.js) | Worker + Durable Object `WatchPartyHub` (SQLite integrado): registro/login PBKDF2-SHA256, tokens de sesión, lista de amigos persistente en cuenta y WebSocket Hibernatable para presencia y salas (`join_party`, `party_sync`, `party_members`, `party_state`). |
+| Config Relay | [`watchparty_relay/wrangler.toml`](../watchparty_relay/wrangler.toml) | Nombre `swiftplay-watchparty`, binding `WATCHPARTY_HUB` → `WatchPartyHub` (`new_sqlite_classes`). |
+| Backend Auth + WS | [`src-tauri/src/social/watchparty.rs`](../src-tauri/src/social/watchparty.rs) | Comandos HTTP (`wp_register`, `wp_login`, `wp_logout`, `wp_check_username`, `wp_relay_health`), conexión WebSocket con reconexión (`wp_connect`, `wp_disconnect`) y emisión de eventos Tauri (`wp-*`). |
+| Persistencia | [`src-tauri/src/core/storage.rs`](../src-tauri/src/core/storage.rs) | Guarda `watchparty_relay_url`, `watchparty_username`, `watchparty_token`, `watchparty_code`, `watchparty_secret`, `watchparty_display_name`, `watchparty_allow_guest_control` y `watchparty_friends` en `state.json` (respetando `active_profile_dir()`). |
+| Instancia Test | [`src-tauri/src/lib.rs`](../src-tauri/src/lib.rs) | Flag `--wp-test`, `active_profile_dir()` (`wp_test/`), `WEBVIEW2_USER_DATA_FOLDER` aislado, logs `[MAIN]`/`[TEST]` en `swiftplay_debug.log` y comando `spawn_wp_test_instance`. |
+| Controlador UI | [`ui/modules/watchparty/controller.js`](../ui/modules/watchparty/controller.js) | `createWatchPartyController`: estado/sincronización, formulario Registro/Login, gestión de amigos por usuario único, presencia y listeners Tauri `wp-*`. |
+| Vista UI | [`ui/modules/watchparty/view.js`](../ui/modules/watchparty/view.js) | `renderMusicWatchPartyPanel(state, compact)`: cabecera `@usuario`, tarjeta de servidor, tabs `Crear cuenta` / `Iniciar sesión`, control de permisos, banner de sala y lista de amigos. |
+| Estilos CSS | [`ui/styles/tickets_wp.css`](../ui/styles/tickets_wp.css) | `.wp-music-panel`, `.wp-auth-card`, `.wp-auth-tabs`, `.wp-user-pill`, `.wp-party-banner`, `.wp-friend-row`, `.wp-logout-btn`. |
+
+---
+
+## 2. Cuentas únicas y persistencia
+
+1. **Formato de usuario:** `3` a `20` caracteres `[a-zA-Z0-9_-]`. Unicidad **case-insensitive** en el Durable Object bajo la clave `account:<username_lower>`.
+2. **Registro (`POST /api/register`):** valida formato y contraseña (`6–72` chars), genera sal aleatoria de 16 bytes + hash `PBKDF2-SHA256` (`100_000` iteraciones) con Web Crypto nativo y emite un `token` aleatorio de 32 bytes en hex (`MAX_ACCOUNT_TOKENS = 5` sesiones activas simultáneas).
+3. **Login (`POST /api/login`):** verifica el hash en tiempo constante, emite nuevo `token` y devuelve `{ username, code: username.toUpperCase(), token, friends, friends_detail }`.
+4. **Persistencia local:** el frontend guarda `watchparty_username` y `watchparty_token` en `state.json` mediante `save_app_state`. Al abrir SwiftPlay v2, `wpCtrl.startBootSync()` conecta automáticamente a `/ws?user=<username>&token=<token>` sin volver a pedir contraseña.
+5. **Expiración (`401`):** si el servidor rechaza el WebSocket con `401`, `watchparty.rs` detiene la reconexión y emite `wp-auth-expired`; el controlador limpia `wp.token` y muestra la vista de inicio de sesión con el usuario prellenado.
+6. **Retrocompatibilidad:** `/ws` sigue aceptando `?code=...&secret=...` si una cuenta legacy no migrada se conecta antes de actualizar.
+
+---
+
+## 3. Protocolo Worker y Comandos Tauri
+
+### Endpoints HTTP (`watchparty_relay/src/index.js`)
+* `GET /health` o `GET /` → `{ ok, service, version: 2, auth_supported: true, online, dm_supported, file_supported }`
+* `GET /api/check-username?u=<usuario>` → `{ ok, valid, available, username }`
+* `POST /api/register` → `{ username, password }`
+* `POST /api/login` → `{ username, password }`
+* `POST /api/logout` → `{ username, token }`
+
+### Comandos Tauri (`src-tauri/src/social/watchparty.rs`)
+* **Auth & Relay:** `wp_register`, `wp_login`, `wp_logout`, `wp_check_username`, `wp_relay_health`.
+* **Sesión WebSocket y Salas:** `wp_get_status`, `wp_connect`, `wp_disconnect`, `wp_update_presence`, `wp_set_friends`, `wp_lookup_code`, `wp_join_music_party`, `wp_leave_music_party`, `wp_party_sync`.
+
+### Eventos Tauri emitidos hacia la UI
+* `wp-status` (`{ connected, connecting, code, error }`)
+* `wp-auth-expired` (`{ username, code }`)
+* `wp-friends` (`{ friends }`)
+* `wp-friend-update` (`{ friend }`)
+* `wp-lookup-result` (`{ code, found, name, avatar_url, status }`)
+* `wp-party-state` (`{ host_code, host_name, deck, reason, action, rev, state, updated_by, updated_by_name, allow_guest_control, members }`)
+* `wp-party-members` (`{ host_code, deck, members, allow_guest_control }`)
+* `wp-notice` (`{ message }`)
+
+---
+
+## 4. Instancia de pruebas aislada (`--wp-test`)
+
+* Desde **Ajustes → Discord y WP**, el botón **Abrir copia test** invoca `spawn_wp_test_instance`.
+* Copia/inicializa `%LOCALAPPDATA%\SwiftPlay-v2\wp_test\state.json` (heredando `watchparty_relay_url`, desactivando `discord_auto_connect` y pre-agregando el usuario principal como amigo) y lanza `swiftplay-v2.exe --wp-test` con `WEBVIEW2_USER_DATA_FOLDER` separado en `wp_test\webview2`.
+* Identificador visual en UI: badge amarillo **`Test`** (`.yt-test-badge`) dentro del chip de cuenta y título `SwiftPlay v2 [TEST WP]`.
+* Si `wp_test` aún no tiene sesión guardada, la instancia `--wp-test` inicia sesión automáticamente con la cuenta compartida de pruebas `test` (`test123`), pudiendo cambiarla en cualquier momento con **Cerrar sesión**.
+* Logs separados en el archivo `swiftplay_debug.log` de cada perfil (`[MAIN]` vs `[TEST]`), permitiendo probar host + invitado lado a lado sin tocar la instancia principal y cerrándose por completo (`std::process::exit(0)`) al salir.

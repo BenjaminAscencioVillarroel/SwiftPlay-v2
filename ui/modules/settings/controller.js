@@ -350,26 +350,25 @@ export function createSettingsController({
             </div>
           </div>` : ""}
         <div style="font-size:12px;color:var(--muted);font-weight:700;margin-top:4px">WATCHPARTY EN YT MUSIC (ESCUCHAR JUNTOS)</div>
-        <form class="wp-add-row" data-wp-name-form="1" style="margin:2px 0">
-          <input
-            class="wp-add-input"
-            data-wp-name-field="1"
-            type="text"
-            maxlength="32"
-            value="${esc(wp.displayName || "")}"
-            placeholder="Tu nombre visible (actual: ${esc(getWpLocalDisplayName())})"
-            autocomplete="off"
-          />
-          <button class="subtab-pill ${wp.nameSaved ? "active" : ""}" type="submit">${wp.nameSaved ? "Guardado ✓" : "Guardar"}</button>
-        </form>
+        <div class="color-pick-row">
+          ${wp.username && wp.token
+            ? `<div style="display:flex;flex-direction:column;gap:2px">
+                 <span style="font-size:13px;font-weight:600">Cuenta WatchParty: <strong>@${esc(wp.username)}</strong></span>
+                 <span style="font-size:11px;color:var(--muted)">${wp.connected ? "Conectado al relay" : wp.connecting ? "Conectando..." : "Desconectado"}</span>
+               </div>
+               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                 <button type="button" class="subtab-pill" data-wp-act="toggle-power">${wp.connected || wp.connecting ? "Desconectar" : "Conectar"}</button>
+                 <button type="button" class="subtab-pill wp-logout-btn" data-wp-act="logout">Cerrar sesión</button>
+               </div>`
+            : `<div style="display:flex;flex-direction:column;gap:2px">
+                 <span style="font-size:13px;font-weight:600">Cuenta WatchParty: sin sesión iniciada</span>
+                 <span style="font-size:11px;color:var(--muted)">Crea tu usuario único o inicia sesión desde YT Music → Escuchar juntos.</span>
+               </div>`}
+        </div>
         <label class="color-pick-row" style="cursor:pointer">
           <span style="font-size:13px">Permitir que invitados controlen mi sala (si lo quitas: Solo escuchar)</span>
           <input type="checkbox" ${wp.allowGuestControl ? "checked" : ""} data-wp-chk="ctrl" style="accent-color:var(--accent);width:17px;height:17px" />
         </label>
-        <div class="color-pick-row">
-          <span style="font-size:13px">Conexión WatchParty (${esc(wp.myCode || "—")})</span>
-          <button class="subtab-pill" data-wp-act="toggle-power">${wp.connected || wp.connecting ? "Desconectar" : "Conectar"}</button>
-        </div>
         ${state.isTestInstance
           ? `<div class="color-pick-row"><span style="font-size:12.5px;color:var(--muted)">Estás usando la instancia de pruebas (perfil aislado <code>wp_test</code> · se cierra por completo al salir).</span></div>`
           : `<div class="color-pick-row">

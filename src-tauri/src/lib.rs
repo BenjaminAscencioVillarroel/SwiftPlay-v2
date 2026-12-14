@@ -455,23 +455,37 @@ fn spawn_wp_test_instance() -> Result<String, String> {
     if test_st.watchparty_relay_url.trim().is_empty() && !main_st.watchparty_relay_url.trim().is_empty() {
         test_st.watchparty_relay_url = main_st.watchparty_relay_url.clone();
     }
-    if test_st.watchparty_code.trim().len() < 4 || !test_st.watchparty_code.starts_with("TEST-") {
-        let raw = core::storage::generate_wp_code();
-        let suf = raw.split('-').nth(1).unwrap_or("0001");
-        test_st.watchparty_code = format!("TEST-{suf}");
+    if !test_st.watchparty_username.trim().is_empty() {
+        test_st.watchparty_code = test_st.watchparty_username.trim().to_ascii_uppercase();
+        if test_st.watchparty_display_name.trim().is_empty() {
+            test_st.watchparty_display_name = test_st.watchparty_username.trim().to_string();
+        }
+    } else {
+        if test_st.watchparty_code.trim().len() < 4 || !test_st.watchparty_code.starts_with("TEST-") {
+            let raw = core::storage::generate_wp_code();
+            let suf = raw.split('-').nth(1).unwrap_or("0001");
+            test_st.watchparty_code = format!("TEST-{suf}");
+        }
+        if test_st.watchparty_secret.trim().len() < 16 {
+            test_st.watchparty_secret = core::storage::generate_wp_secret();
+        }
+        if test_st.watchparty_display_name.trim().is_empty() {
+            test_st.watchparty_display_name = "Invitado Test".to_string();
+        }
     }
-    if test_st.watchparty_secret.trim().len() < 16 {
-        test_st.watchparty_secret = core::storage::generate_wp_secret();
-    }
-    if test_st.watchparty_display_name.trim().is_empty() {
-        test_st.watchparty_display_name = "Invitado Test".to_string();
-    }
-    let main_code = main_st.watchparty_code.trim().to_ascii_uppercase();
-    if main_code.len() >= 4
+    let main_user = main_st.watchparty_username.trim().to_string();
+    let main_code = if !main_user.is_empty() {
+        main_user.to_ascii_uppercase()
+    } else {
+        main_st.watchparty_code.trim().to_ascii_uppercase()
+    };
+    if main_code.len() >= 3
         && main_code != test_st.watchparty_code
         && !test_st.watchparty_friends.iter().any(|f| f.code.eq_ignore_ascii_case(&main_code))
     {
-        let main_name = if !main_st.watchparty_display_name.trim().is_empty() {
+        let main_name = if !main_user.is_empty() {
+            main_user
+        } else if !main_st.watchparty_display_name.trim().is_empty() {
             main_st.watchparty_display_name.clone()
         } else {
             "Principal".to_string()

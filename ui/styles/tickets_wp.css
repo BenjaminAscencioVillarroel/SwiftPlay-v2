@@ -276,3 +276,49 @@
 .seek-slider:disabled {
   opacity: 0.45; cursor: not-allowed;
 }
+.wp-user-pill {
+  display: inline-flex; align-items: center;
+  padding: 1px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 800; color: var(--text);
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface2));
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+.wp-logout-btn:hover {
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #FCA5A5;
+  background: rgba(239, 68, 68, 0.14);
+}
+.wp-auth-card {
+  display: flex; flex-direction: column; gap: 12px;
+  padding: 15px 16px; border-radius: 12px;
+  background: var(--surface1); border: 1px solid var(--border);
+}
+.wp-auth-tabs {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  padding: 4px; border-radius: 10px;
+  background: var(--base); border: 1px solid var(--border);
+}
+.wp-auth-tab {
+  height: 30px; border-radius: 7px; border: 1px solid transparent;
+  background: transparent; color: var(--muted);
+  font-size: 12.5px; font-weight: 700; cursor: pointer;
+  transition: all 130ms ease;
+}
+.wp-auth-tab:hover {
+  color: var(--text); background: var(--surface2);
+}
+.wp-auth-tab.active {
+  background: var(--active-bg); border-color: var(--accent); color: var(--text);
+}
+.wp-auth-fields {
+  display: flex; flex-direction: column; gap: 10px;
+}
+.wp-auth-field {
+  display: flex; flex-direction: column; gap: 5px;
+}
+.wp-auth-field > span:first-child {
+  font-size: 12px; font-weight: 700; color: var(--text);
+}
+.wp-auth-hint {
+  font-size: 11px; color: var(--muted); line-height: 1.35;
+}

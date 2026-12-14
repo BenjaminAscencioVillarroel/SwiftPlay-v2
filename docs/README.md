@@ -64,4 +64,4 @@ Guía técnica por módulo para que cualquier desarrollador o asistente de IA ub
 * [YouTube Video, Twitch, Kick, Live Chat & Mini-PiP](youtube-video-live.md)
 * [Discord, Gemini & OverlayManager](discord-gemini.md)
 * [Tickets, Ajustes y Estilos CSS](tickets-settings.md)
-* *(Restantes antes del cierre: WatchParty).*
+* [WatchParty (Escuchar juntos)](watchparty.md)

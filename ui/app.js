@@ -12,6 +12,7 @@ import { createDiscordController } from "./modules/discord/controller.js";
 import { createGeminiController } from "./modules/gemini/controller.js";
 import { platIdToTicketArea, formatNowTicketStamp, createTicketsController } from "./modules/tickets/controller.js";
 import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSettingsController } from "./modules/settings/controller.js";
+import { createWatchPartyController } from "./modules/watchparty/controller.js";
 
 (function () {
   const SP = window.SP;
@@ -207,12 +208,18 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
       connecting: false,
       error: "",
       relayUrl: "",
+      username: "",
+      token: "",
       myCode: "",
       secret: "",
       displayName: "",
       nameSaved: false,
       copied: false,
       showRelaySetup: false,
+      authMode: "register",
+      authBusy: false,
+      authError: "",
+      authDraft: { username: "", password: "", confirm: "" },
       allowGuestControl: true,
       friends: [],
       friendsLive: [],
@@ -472,14 +479,7 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
           disabled_services: Array.from(state.disabledServices || []),
           web_bookmarks: Array.isArray(state.webBookmarks) ? state.webBookmarks.slice(0, 40) : [],
           web_history: Array.isArray(state.webHistory) ? state.webHistory.slice(0, 15) : [],
-          watchparty_relay_url: (state.watchparty && state.watchparty.relayUrl) || "",
-          watchparty_code: (state.watchparty && state.watchparty.myCode) || "",
-          watchparty_secret: (state.watchparty && state.watchparty.secret) || "",
-          watchparty_display_name: (state.watchparty && state.watchparty.displayName) || "",
-          watchparty_allow_guest_control: state.watchparty ? state.watchparty.allowGuestControl !== false : true,
-          watchparty_friends: Array.isArray(state.watchparty && state.watchparty.friends)
-            ? state.watchparty.friends.slice(0, 80).map((f) => ({ code: String(f.code || ""), name: String(f.name || "") }))
-            : [],
+          ...wpCtrl.serializeForSave(),
           twitch_favorites: Array.from(state.favorites.twitch),
           kick_favorites: Array.from(state.favorites.kick),
           youtube_favorites: Array.isArray(state.ytFavorites) ? state.ytFavorites : [],
@@ -703,350 +703,26 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
     }
   }
 
-  let wpApplyingRemoteSyncCount = 0;
-  let wpPendingStartPos = 0;
-  let wpPendingPaused = false;
   let wpPrefetchedTrackId = "";
-  let wpPresenceTimer = null;
-  let wpSeekSyncTimer = null;
-  function scheduleWpSeekSync() {
-    clearTimeout(wpSeekSyncTimer);
-    wpSeekSyncTimer = setTimeout(() => {
-      pushWpPartyAction("seek");
-    }, 180);
-  }
 
-  function isWpPanelVisible() {
-    return Boolean(
-      (state.platform === "ytmusic" && state.subtab === "Escuchar juntos") ||
-      (state.playerOpen && state.playerKind === "music" && state.ytmRightTab === "watchparty")
-    );
-  }
-
-  function isWpApplyingRemoteSync() {
-    return wpApplyingRemoteSyncCount > 0;
-  }
-
-  function isWpGuestReadOnly() {
-    const wp = state.watchparty;
-    return Boolean(wp && wp.partyHostCode && wp.partyHostCode !== wp.myCode && !wp.partyAllowGuestControl);
-  }
-
-  function rerenderMusicWpSafe() {
-    const active = document.activeElement;
-    const isWpInput = Boolean(
-      active &&
-      active.tagName === "INPUT" &&
-      active.closest &&
-      active.closest(".wp-music-panel")
-    );
-    if (!isWpInput) {
-      renderContent(false);
-      return;
-    }
-    const sel = active.id
-      ? `#${active.id}`
-      : (active.dataset && active.dataset.wpNameField ? 'input[data-wp-name-field="1"]' : "");
-    const curVal = active.value;
-    const selStart = active.selectionStart;
-    const selEnd = active.selectionEnd;
-    renderContent(false);
-    if (sel) {
-      const next = document.querySelector(`.wp-music-panel ${sel}`);
-      if (next) {
-        next.value = curVal;
-        next.focus();
-        if (typeof selStart === "number" && typeof selEnd === "number") {
-          try { next.setSelectionRange(selStart, selEnd); } catch (_) {}
-        }
-      }
-    }
-  }
-
-  function showWpToast(msg) {
-    if (!msg) return;
-    if (typeof showToast === "function") {
-      showToast(msg);
-      return;
-    }
-    const wrap = document.getElementById("sp-toast-wrap");
-    if (!wrap) return;
-    const el = document.createElement("div");
-    el.className = "sp-toast";
-    el.textContent = msg;
-    wrap.appendChild(el);
-    setTimeout(() => { el.remove(); }, 3200);
-  }
-
-  function buildWpMusicDeckPayload() {
-    const t = state.playingMusic;
-    if (!state.musicActive || !t || !t.id) return null;
-    const aud = document.getElementById("sp-music-audio");
-    const pos = aud && Number.isFinite(aud.currentTime) ? Number(aud.currentTime) : Number(state.musicCurTime || 0);
-    const dur = aud && Number.isFinite(aud.duration) && aud.duration > 0 ? Number(aud.duration) : Number(state.musicDurSec || t.durationSec || 0);
-    const queue = (Array.isArray(state.musicQueue) ? state.musicQueue : []).slice(0, 25);
-    const qIdx = Math.max(0, queue.findIndex((q) => q && q.id === t.id));
-    return {
-      video_id: String(t.id),
-      title: String(t.title || ""),
-      author: String(t.author || "YouTube Music"),
-      channel_id: String(t.artistId || ""),
-      thumb_url: String(t.thumbUrl || ""),
-      kind: "music",
-      paused: Boolean(state.musicPaused),
-      pos: Math.max(0, Math.round(pos * 100) / 100),
-      duration_sec: Math.max(0, Math.round(dur)),
-      speed: 1.0,
-      updated_at: Date.now() / 1000,
-      queue: queue.map((q) => ({
-        video_id: String(q.id || ""),
-        title: String(q.title || ""),
-        author: String(q.author || ""),
-        channel_id: String(q.artistId || ""),
-        duration: String(q.dur || ""),
-        duration_sec: Math.max(0, Math.round(Number(q.durationSec || 0))),
-        thumb_url: String(q.thumbUrl || ""),
-      })),
-      queue_index: qIdx,
-    };
-  }
-
-  function getWpLocalDisplayName() {
-    const wp = state.watchparty || {};
-    if (wp.displayName && wp.displayName.trim()) return wp.displayName.trim();
-    if (state.ytAccount && state.ytAccount.authenticated && state.ytAccount.name) return state.ytAccount.name;
-    return wp.myCode || "SwiftPlay";
-  }
-
-  function pushWpPresence(immediate = false) {
-    const wp = state.watchparty;
-    if (!wp || !wp.connected) return;
-    clearTimeout(wpPresenceTimer);
-    const send = () => {
-      if (!state.watchparty.connected) return;
-      tauriInvoke("wp_update_presence", {
-        name: getWpLocalDisplayName(),
-        allowGuestControl: Boolean(state.watchparty.allowGuestControl),
-        music: buildWpMusicDeckPayload(),
-      }).catch(() => {});
-    };
-    if (immediate) send();
-    else wpPresenceTimer = setTimeout(send, 400);
-  }
-
-  function pushWpPartyAction(action = "sync") {
-    const wp = state.watchparty;
-    if (!wp || !wp.connected || isWpApplyingRemoteSync()) return;
-    if (!wp.partyHostCode) {
-      pushWpPresence(true);
-      return;
-    }
-    if (wp.partyHostCode !== wp.myCode && !wp.partyAllowGuestControl) return;
-    const deck = buildWpMusicDeckPayload();
-    if (!deck) return;
-    tauriInvoke("wp_party_sync", {
-      hostCode: wp.partyHostCode,
-      action,
-      music: deck,
-    }).catch(() => {});
-  }
-
-  let wpStatusPollTimer = null;
-
-  function stopWpStatusPoll() {
-    if (wpStatusPollTimer) {
-      clearInterval(wpStatusPollTimer);
-      wpStatusPollTimer = null;
-    }
-  }
-
-  function startWpStatusPoll() {
-    stopWpStatusPoll();
-    let tries = 0;
-    wpStatusPollTimer = setInterval(() => {
-      tries += 1;
-      if (tries > 20) {
-        stopWpStatusPoll();
-        return;
-      }
-      tauriInvoke("wp_get_status").then((st) => {
-        if (!st || typeof st !== "object") return;
-        const nextConn = Boolean(st.connected);
-        const nextIng = Boolean(st.connecting);
-        const nextErr = String(st.error || "");
-        const changed =
-          state.watchparty.connected !== nextConn ||
-          state.watchparty.connecting !== nextIng ||
-          state.watchparty.error !== nextErr;
-        state.watchparty.connected = nextConn;
-        state.watchparty.connecting = nextIng;
-        state.watchparty.error = nextErr;
-        if (st.code) state.watchparty.myCode = String(st.code);
-        if (changed && isWpPanelVisible()) rerenderMusicWpSafe();
-        if (nextConn || (!nextIng && tries >= 2)) stopWpStatusPoll();
-      }).catch(() => {});
-    }, 600);
-  }
-
-  function connectWatchParty(silent = false) {
-    const wp = state.watchparty;
-    if (!wp || !wp.relayUrl || !wp.relayUrl.trim()) {
-      if (!silent) {
-        wp.showRelaySetup = true;
-        if (state.platform === "ytmusic" || (state.playerOpen && state.playerKind === "music")) renderContent(false);
-      }
-      return;
-    }
-    wp.error = "";
-    wp.connecting = true;
-    startWpStatusPoll();
-    const friendCodes = (wp.friends || []).map((f) => f.code).filter(Boolean);
-    logInfo("WATCHPARTY", `connect_start code=${wp.myCode || ""} friends=${friendCodes.length}`);
-    tauriInvoke("wp_connect", {
-      relayUrl: wp.relayUrl.trim(),
-      code: wp.myCode,
-      secret: wp.secret,
-      name: getWpLocalDisplayName(),
-      avatarUrl: (state.ytAccount && state.ytAccount.avatar_url) || null,
-      friends: friendCodes,
-      allowGuestControl: Boolean(wp.allowGuestControl),
-      music: buildWpMusicDeckPayload(),
-    }).catch((err) => {
-      logError("WATCHPARTY", `connect_err err=${String(err || "")}`);
-      wp.connecting = false;
-      wp.connected = false;
-      wp.error = String(err || "No se pudo conectar con WatchParty");
-      if (state.platform === "ytmusic" || (state.playerOpen && state.playerKind === "music")) renderContent(false);
-    });
-  }
-
-  function applyRemotePartyState(payload) {
-    if (!payload || payload.deck !== "music") return;
-    const wp = state.watchparty;
-    if (!wp) return;
-
-    const rev = Number(payload.rev || 0);
-    const isJoin = payload.reason === "join" || payload.action === "join";
-    const incomingHost = String(payload.host_code || "").trim().toUpperCase();
-    if (incomingHost && wp.partyHostCode && incomingHost !== wp.partyHostCode) {
-      wp.partyRev = 0;
-    }
-    if (!isJoin && rev > 0 && rev <= (wp.partyRev || 0)) return;
-    if (rev > 0) wp.partyRev = rev;
-
-    wp.partyHostCode = incomingHost || wp.partyHostCode || "";
-    wp.partyHostName = payload.host_name || wp.partyHostName || wp.partyHostCode;
-    wp.partyAllowGuestControl = payload.allow_guest_control !== false;
-    if (Array.isArray(payload.members)) {
-      wp.partyMembers = payload.members;
-    }
-
-    if (!isJoin && payload.updated_by && payload.updated_by === wp.myCode) {
-      if (isWpPanelVisible()) {
-        rerenderMusicWpSafe();
-      }
-      return;
-    }
-
-    const st = payload.state;
-    if (!st || !st.video_id) {
-      renderBottomBar();
-      if (isWpPanelVisible()) {
-        rerenderMusicWpSafe();
-      }
-      return;
-    }
-
-    wpApplyingRemoteSyncCount += 1;
-    let released = false;
-    const releaseSync = (delayMs = 200) => {
-      if (released) return;
-      released = true;
-      setTimeout(() => {
-        wpApplyingRemoteSyncCount = Math.max(0, wpApplyingRemoteSyncCount - 1);
-      }, delayMs);
-    };
-    try {
-      if (Array.isArray(st.queue) && st.queue.length) {
-        const mappedQueue = st.queue
-          .filter((q) => q && q.video_id)
-          .map((q) => ({
-            id: String(q.video_id),
-            kind: "music",
-            title: String(q.title || "Canción"),
-            author: String(q.author || "YouTube Music"),
-            artistId: String(q.channel_id || ""),
-            dur: String(q.duration || ""),
-            durationSec: Number(q.duration_sec || 0),
-            thumbUrl: String(q.thumb_url || ""),
-            bg: "#1E222E",
-          }));
-        if (mappedQueue.length) {
-          state.musicQueue = mappedQueue;
-        }
-      }
-
-      const nowSec = Date.now() / 1000;
-      const rawElapsed = st.paused ? 0 : Math.max(0, nowSec - Number(st.updated_at || nowSec));
-      const maxElapsed = isJoin ? Math.max(0, Number(st.duration_sec || 600)) : 8;
-      const elapsed = Math.min(maxElapsed, rawElapsed);
-      const dur = Number(st.duration_sec || 0);
-      let expectedPos = Math.max(0, Number(st.pos || 0) + elapsed);
-      if (dur > 0) expectedPos = Math.min(dur, expectedPos);
-
-      const curId = state.playingMusic && state.playingMusic.id;
-      if (curId !== st.video_id || !state.musicActive) {
-        const targetTrack = (state.musicQueue || []).find((x) => x.id === st.video_id) || {
-          id: String(st.video_id),
-          kind: "music",
-          title: String(st.title || "Canción"),
-          author: String(st.author || "YouTube Music"),
-          artistId: String(st.channel_id || ""),
-          dur: String(st.duration || ""),
-          durationSec: dur,
-          thumbUrl: String(st.thumb_url || ""),
-          bg: "#1E222E",
-        };
-        wpPendingStartPos = expectedPos;
-        wpPendingPaused = Boolean(st.paused);
-        const p = resolveAndPlayMusic(targetTrack, {
-          fromQueue: true,
-          preserveView: true,
-          fromWpSync: true,
-          targetPos: expectedPos,
-          targetPaused: Boolean(st.paused),
-        });
-        if (p && typeof p.finally === "function") {
-          p.finally(() => releaseSync(250));
-        } else {
-          releaseSync(450);
-        }
-      } else {
-        const prevPaused = state.musicPaused;
-        state.musicPaused = Boolean(st.paused);
-        syncMusicElementState({ fromWpSync: true });
-        const aud = document.getElementById("sp-music-audio");
-        if (aud && (aud.src || hlsMusicInstance)) {
-          const curT = Number(aud.currentTime || 0);
-          const tol = payload.action === "seek" ? 1.0 : 2.8;
-          if (Math.abs(curT - expectedPos) > tol) {
-            try { aud.currentTime = expectedPos; } catch (_) {}
-            state.musicCurTime = expectedPos;
-            updateMusicProgressDom();
-          }
-        }
-        if (prevPaused !== state.musicPaused) {
-          renderBottomBar();
-        }
-        if (isWpPanelVisible()) {
-          rerenderMusicWpSafe();
-        }
-        releaseSync(250);
-      }
-    } catch (_) {
-      releaseSync(200);
-    }
-  }
+  const wpCtrl = createWatchPartyController({
+    state,
+    scheduleSaveState: (force) => scheduleSaveState(force),
+    renderContent: (animate) => renderContent(animate),
+    renderBottomBar: () => renderBottomBar(),
+    renderModal: () => renderModal(),
+    getHlsMusicInstance: () => hlsMusicInstance,
+    syncMusicElementState: (opts) => syncMusicElementState(opts),
+    updateMusicProgressDom: () => updateMusicProgressDom(),
+    resolveAndPlayMusic: (track, opts) => resolveAndPlayMusic(track, opts),
+    showToast: (msg) => (typeof showToast === "function" ? showToast(msg) : undefined),
+  });
+  const isWpGuestReadOnly = () => wpCtrl.isGuestReadOnly();
+  const getWpLocalDisplayName = () => wpCtrl.getLocalDisplayName();
+  const pushWpPresence = (immediate = false) => wpCtrl.pushPresence(immediate);
+  const pushWpPartyAction = (action = "sync") => wpCtrl.pushPartyAction(action);
+  const scheduleWpSeekSync = () => wpCtrl.scheduleSeekSync();
+  const showWpToast = (msg) => wpCtrl.showToast(msg);
 
   function syncMusicElementState(opts = {}) {
     const aud = document.getElementById("sp-music-audio");
@@ -1133,33 +809,12 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
         state.musicDurSec = aud.duration;
         updateMusicProgressDom();
       }
-      if (wpPendingStartPos > 1.2) {
-        try { aud.currentTime = wpPendingStartPos; } catch (_) {}
-        state.musicCurTime = wpPendingStartPos;
-        wpPendingStartPos = 0;
-        updateMusicProgressDom();
-      }
-      if (wpPendingPaused) {
-        wpPendingPaused = false;
-        state.musicPaused = true;
-        try { aud.pause(); } catch (_) {}
-        syncMusicElementState({ fromWpSync: true });
-      }
+      wpCtrl.applyPendingAudioStart(aud);
     });
 
     aud.addEventListener("canplay", () => {
       clearTimeout(musicStallTimer);
-      if (wpPendingStartPos > 1.2) {
-        try { aud.currentTime = wpPendingStartPos; } catch (_) {}
-        state.musicCurTime = wpPendingStartPos;
-        wpPendingStartPos = 0;
-        updateMusicProgressDom();
-      }
-      if (wpPendingPaused) {
-        wpPendingPaused = false;
-        state.musicPaused = true;
-        try { aud.pause(); } catch (_) {}
-        syncMusicElementState({ fromWpSync: true });
+      if (wpCtrl.applyPendingAudioStart(aud)) {
         return;
       }
       if (state.musicActive && !state.musicPaused && aud.paused) {
@@ -1234,7 +889,7 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
       clearTimeout(musicStallTimer);
       if (!state.musicActive) return;
       const wp = state.watchparty;
-      if (wp && wp.partyHostCode && wp.partyHostCode !== wp.myCode) {
+      if (wp && wp.partyHostCode && wp.partyHostCode !== wpCtrl.getEffectiveCode()) {
         state.musicPaused = true;
         syncMusicElementState({ fromWpSync: true });
         return;
@@ -4194,127 +3849,7 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
       renderTopBar();
     });
 
-    evApi.listen("wp-status", (ev) => {
-      const p = ev && ev.payload;
-      if (!p) return;
-      state.watchparty.connected = Boolean(p.connected);
-      state.watchparty.connecting = Boolean(p.connecting);
-      state.watchparty.error = String(p.error || "");
-      if (p.code) state.watchparty.myCode = String(p.code);
-      if (state.watchparty.connected || !state.watchparty.connecting) stopWpStatusPoll();
-      if (isWpPanelVisible()) {
-        rerenderMusicWpSafe();
-      }
-    });
-
-    evApi.listen("wp-friends", (ev) => {
-      const p = ev && ev.payload;
-      if (!p || !Array.isArray(p.friends)) return;
-      state.watchparty.friendsLive = p.friends;
-      let changedNames = false;
-      p.friends.forEach((lf) => {
-        const local = (state.watchparty.friends || []).find((x) => x.code === lf.code);
-        if (local && lf.name && lf.name !== local.name && lf.name !== lf.code) {
-          local.name = lf.name;
-          changedNames = true;
-        }
-      });
-      if (changedNames) scheduleSaveState();
-      if ((state.platform === "ytmusic" && state.subtab === "Escuchar juntos") || (state.playerOpen && state.playerKind === "music" && state.ytmRightTab === "watchparty")) {
-        rerenderMusicWpSafe();
-      }
-    });
-
-    evApi.listen("wp-friend-update", (ev) => {
-      const f = ev && ev.payload && ev.payload.friend;
-      if (!f || !f.code) return;
-      const list = Array.isArray(state.watchparty.friendsLive) ? state.watchparty.friendsLive.slice() : [];
-      const idx = list.findIndex((x) => x.code === f.code);
-      if (idx >= 0) list[idx] = f;
-      else list.push(f);
-      state.watchparty.friendsLive = list;
-      const local = (state.watchparty.friends || []).find((x) => x.code === f.code);
-      if (local && f.name && f.name !== local.name && f.name !== f.code) {
-        local.name = f.name;
-        scheduleSaveState();
-      }
-      if ((state.platform === "ytmusic" && state.subtab === "Escuchar juntos") || (state.playerOpen && state.playerKind === "music" && state.ytmRightTab === "watchparty")) {
-        rerenderMusicWpSafe();
-      }
-    });
-
-    evApi.listen("wp-party-state", (ev) => {
-      if (ev && ev.payload) applyRemotePartyState(ev.payload);
-    });
-
-    evApi.listen("wp-party-members", (ev) => {
-      const p = ev && ev.payload;
-      if (!p || p.deck !== "music") return;
-      const wp = state.watchparty;
-      const hostCode = String(p.host_code || "").trim().toUpperCase();
-      const members = Array.isArray(p.members) ? p.members : [];
-      if (hostCode && hostCode === wp.myCode) {
-        const prevRo = isWpGuestReadOnly();
-        if (members.length > 1) {
-          wp.partyHostCode = wp.myCode;
-          wp.partyHostName = getWpLocalDisplayName();
-          wp.partyAllowGuestControl = p.allow_guest_control !== false;
-          wp.partyMembers = members;
-        } else if (wp.partyHostCode === wp.myCode) {
-          wp.partyHostCode = "";
-          wp.partyHostName = "";
-          wp.partyMembers = [];
-          wp.partyRev = 0;
-        }
-        if (prevRo !== isWpGuestReadOnly()) renderBottomBar();
-        if (isWpPanelVisible()) rerenderMusicWpSafe();
-        return;
-      }
-      if (wp.partyHostCode && hostCode === wp.partyHostCode) {
-        const prevRo = isWpGuestReadOnly();
-        wp.partyAllowGuestControl = p.allow_guest_control !== false;
-        wp.partyMembers = members;
-        if (prevRo !== isWpGuestReadOnly()) renderBottomBar();
-        if (isWpPanelVisible()) rerenderMusicWpSafe();
-      }
-    });
-
-    evApi.listen("wp-notice", (ev) => {
-      const msg = ev && ev.payload && ev.payload.message;
-      if (msg) showWpToast(msg);
-    });
-
-    evApi.listen("wp-lookup-result", (ev) => {
-      const p = ev && ev.payload;
-      if (!p || !p.code) return;
-      const code = String(p.code).trim().toUpperCase();
-      if (p.found) {
-        const list = Array.isArray(state.watchparty.friendsLive) ? state.watchparty.friendsLive.slice() : [];
-        const idx = list.findIndex((x) => x && String(x.code || "").trim().toUpperCase() === code);
-        const prev = idx >= 0 ? list[idx] : {};
-        const nextEntry = {
-          ...prev,
-          code,
-          name: p.name ? String(p.name) : (prev.name || code),
-          avatar_url: p.avatar_url !== undefined ? String(p.avatar_url || "") : (prev.avatar_url || ""),
-          status: p.status ? String(p.status) : (prev.status || "active"),
-        };
-        if (idx >= 0) list[idx] = nextEntry;
-        else list.push(nextEntry);
-        state.watchparty.friendsLive = list;
-
-        const local = (state.watchparty.friends || []).find((x) => String(x.code || "").trim().toUpperCase() === code);
-        if (local && p.name && p.name !== local.name) {
-          local.name = String(p.name);
-          scheduleSaveState();
-        }
-        if (isWpPanelVisible()) {
-          rerenderMusicWpSafe();
-        }
-      } else {
-        showWpToast(`No se encontró ningún usuario con el código ${code}.`);
-      }
-    });
+    wpCtrl.registerTauriListeners(evApi);
 
     evApi.listen("web-loading", (ev) => {
       const p = ev && ev.payload;
@@ -4854,79 +4389,7 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
       return renderAll(false);
     }
 
-    const wpRem = e.target.closest("[data-wp-remove]");
-    if (wpRem) {
-      e.stopPropagation();
-      const code = wpRem.dataset.wpRemove;
-      state.watchparty.friends = (state.watchparty.friends || []).filter((f) => f.code !== code);
-      scheduleSaveState(true);
-      if (state.watchparty.connected) {
-        tauriInvoke("wp_set_friends", { friends: state.watchparty.friends.map((f) => f.code) }).catch(() => {});
-      }
-      return renderContent(false);
-    }
-    const wpJoin = e.target.closest("[data-wp-join]");
-    if (wpJoin) {
-      const hostCode = String(wpJoin.dataset.wpJoin || "").trim().toUpperCase();
-      if (!hostCode || !state.watchparty.connected) return;
-      if (state.watchparty.partyHostCode === hostCode) {
-        tauriInvoke("wp_leave_music_party").catch(() => {});
-        state.watchparty.partyHostCode = "";
-        state.watchparty.partyHostName = "";
-        state.watchparty.partyMembers = [];
-        state.watchparty.partyRev = 0;
-        renderBottomBar();
-        return renderContent(false);
-      }
-      state.watchparty.partyRev = 0;
-      tauriInvoke("wp_join_music_party", { hostCode }).catch((err) => showWpToast(String(err)));
-      return;
-    }
-    const wpAct = e.target.closest("[data-wp-act]");
-    if (wpAct) {
-      const a = wpAct.dataset.wpAct;
-      if (a === "toggle-power") {
-        stopWpStatusPoll();
-        if (state.watchparty.connected || state.watchparty.connecting) {
-          tauriInvoke("wp_disconnect").catch(() => {});
-          state.watchparty.connected = false;
-          state.watchparty.connecting = false;
-          state.watchparty.partyHostCode = "";
-          state.watchparty.partyHostName = "";
-          state.watchparty.partyMembers = [];
-        } else {
-          connectWatchParty(false);
-        }
-        if (state.modal) renderModal();
-        else renderContent(false);
-        return;
-      }
-      if (a === "toggle-relay-setup") {
-        state.watchparty.showRelaySetup = !state.watchparty.showRelaySetup;
-        return renderContent(false);
-      }
-      if (a === "leave-party") {
-        tauriInvoke("wp_leave_music_party").catch(() => {});
-        state.watchparty.partyHostCode = "";
-        state.watchparty.partyHostName = "";
-        state.watchparty.partyMembers = [];
-        state.watchparty.partyRev = 0;
-        renderBottomBar();
-        return renderContent(false);
-      }
-      if (a === "copy-code") {
-        if (navigator.clipboard) navigator.clipboard.writeText(state.watchparty.myCode).catch(() => {});
-        state.watchparty.copied = true;
-        renderContent(false);
-        setTimeout(() => {
-          state.watchparty.copied = false;
-          if ((state.platform === "ytmusic" && state.subtab === "Escuchar juntos") || (state.playerOpen && state.playerKind === "music" && state.ytmRightTab === "watchparty")) {
-            renderContent(false);
-          }
-        }, 1200);
-      }
-      return;
-    }
+    if (wpCtrl.handleClick(e)) return;
 
     const actionEl = e.target.closest("[data-action]");
     if (actionEl) {
@@ -5590,18 +5053,7 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
       attachHlsToVideo(proxyUrl);
       return;
     }
-    if (e.target.dataset.wpChk === "ctrl") {
-      state.watchparty.allowGuestControl = e.target.checked;
-      if (state.watchparty.partyHostCode === state.watchparty.myCode) {
-        state.watchparty.partyAllowGuestControl = e.target.checked;
-      }
-      scheduleSaveState(true);
-      pushWpPresence(true);
-      if ((state.platform === "ytmusic" && state.subtab === "Escuchar juntos") || (state.playerOpen && state.playerKind === "music")) {
-        renderContent(false);
-      }
-      return;
-    }
+    if (wpCtrl.handleChange(e)) return;
     if (e.target.closest("#tickets-form")) {
       const f = e.target.closest("#tickets-form");
       const titleEl = f.querySelector("#tk-title-input");
@@ -5622,6 +5074,7 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
   });
 
   document.addEventListener("input", (e) => {
+    if (wpCtrl.handleInput(e)) return;
     if (e.target.dataset.vol === "video" || e.target.dataset.vol === "master") {
       state.muted = false;
       state.volume = Number(e.target.value);
@@ -5795,68 +5248,7 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
       if (val) openWebUrl(val);
       return;
     }
-    if (e.target.dataset.wpNameForm) {
-      e.preventDefault();
-      const inp = e.target.querySelector('input[data-wp-name-field="1"]') || document.getElementById("wp-name-input");
-      const clean = ((inp && inp.value) || "").trim().slice(0, 32);
-      state.watchparty.displayName = clean;
-      state.watchparty.nameSaved = true;
-      const effName = getWpLocalDisplayName();
-      if (state.watchparty.partyHostCode && state.watchparty.partyHostCode === state.watchparty.myCode) {
-        state.watchparty.partyHostName = effName;
-      }
-      if (Array.isArray(state.watchparty.partyMembers)) {
-        state.watchparty.partyMembers = state.watchparty.partyMembers.map((m) =>
-          m && m.code === state.watchparty.myCode ? { ...m, name: effName } : m
-        );
-      }
-      scheduleSaveState(true);
-      pushWpPresence(true);
-      showWpToast(clean ? `Nombre visible: ${clean}` : `Usando nombre predeterminado (${effName})`);
-      if (state.modal) renderModal();
-      renderContent(false);
-      setTimeout(() => {
-        state.watchparty.nameSaved = false;
-        if (state.modal) renderModal();
-        else if ((state.platform === "ytmusic" && state.subtab === "Escuchar juntos") || (state.playerOpen && state.playerKind === "music" && state.ytmRightTab === "watchparty")) {
-          rerenderMusicWpSafe();
-        }
-      }, 1500);
-      return;
-    }
-    if (e.target.dataset.wpRelayForm) {
-      e.preventDefault();
-      const inp = document.getElementById("wp-relay-input");
-      const url = ((inp && inp.value) || "").trim();
-      if (!url) return;
-      state.watchparty.relayUrl = url;
-      state.watchparty.showRelaySetup = false;
-      scheduleSaveState(true);
-      connectWatchParty(false);
-      return renderContent(false);
-    }
-    if (e.target.dataset.wpAddForm) {
-      e.preventDefault();
-      const inp = document.getElementById("wp-add-code");
-      const code = ((inp && inp.value) || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "").slice(0, 24);
-      if (!code || code.length < 4 || code === state.watchparty.myCode) {
-        showWpToast("Código inválido (mínimo 4 caracteres, distinto al tuyo).");
-        return;
-      }
-      if (!state.watchparty.friends.some((f) => f.code === code)) {
-        state.watchparty.friends.push({
-          code,
-          name: code,
-        });
-        scheduleSaveState(true);
-        if (state.watchparty.connected) {
-          tauriInvoke("wp_set_friends", { friends: state.watchparty.friends.map((f) => f.code) }).catch(() => {});
-          tauriInvoke("wp_lookup_code", { code }).catch(() => {});
-        }
-      }
-      if (inp) inp.value = "";
-      return renderContent(false);
-    }
+    if (wpCtrl.handleSubmit(e)) return;
   });
 
   document.addEventListener("keydown", (e) => {
@@ -6247,26 +5639,7 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
         if (Array.isArray(saved.web_history)) {
           state.webHistory = saved.web_history.filter((h) => h && h.url).slice(0, 15);
         }
-        if (typeof saved.watchparty_relay_url === "string") {
-          state.watchparty.relayUrl = saved.watchparty_relay_url.trim();
-        }
-        if (typeof saved.watchparty_code === "string" && saved.watchparty_code.trim()) {
-          state.watchparty.myCode = saved.watchparty_code.trim();
-        }
-        if (typeof saved.watchparty_secret === "string" && saved.watchparty_secret.trim()) {
-          state.watchparty.secret = saved.watchparty_secret.trim();
-        }
-        if (typeof saved.watchparty_display_name === "string") {
-          state.watchparty.displayName = saved.watchparty_display_name.trim();
-        }
-        if (typeof saved.watchparty_allow_guest_control === "boolean") {
-          state.watchparty.allowGuestControl = saved.watchparty_allow_guest_control;
-        }
-        if (Array.isArray(saved.watchparty_friends)) {
-          state.watchparty.friends = saved.watchparty_friends
-            .filter((f) => f && f.code)
-            .map((f) => ({ code: String(f.code).trim().toUpperCase(), name: String(f.name || f.code).trim() }));
-        }
+        wpCtrl.syncFromSavedState(saved);
       }
     } catch (_) {}
 
@@ -6386,24 +5759,7 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
       setTimeout(autoConnectDiscordBackground, 1800);
       setInterval(pollUpdateReady, 8000);
     }
-    setTimeout(() => {
-      tauriInvoke("wp_get_status").then((st) => {
-        if (st && typeof st === "object") {
-          state.watchparty.connected = Boolean(st.connected);
-          state.watchparty.connecting = Boolean(st.connecting);
-          if (st.error) state.watchparty.error = String(st.error);
-          if (st.code) state.watchparty.myCode = String(st.code);
-          if (isWpPanelVisible()) rerenderMusicWpSafe();
-        }
-      }).catch(() => {});
-      if (state.watchparty && state.watchparty.relayUrl) connectWatchParty(true);
-    }, 1500);
-    setInterval(() => {
-      const wp = state.watchparty;
-      if (!wp || !wp.connected || !state.musicActive || state.musicPaused) return;
-      if (wp.partyHostCode && wp.partyHostCode !== wp.myCode) return;
-      pushWpPresence(true);
-    }, 15000);
+    wpCtrl.startBootSync();
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) pollAppMetrics(true);
     });
