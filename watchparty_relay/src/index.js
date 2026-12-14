@@ -181,7 +181,7 @@ function sanitizeDeckState(raw, deck) {
   };
   if (deck === "music" && Array.isArray(raw.queue)) {
     const cleanQueue = [];
-    for (const qItem of raw.queue.slice(0, 25)) {
+    for (const qItem of raw.queue.slice(0, 50)) {
       if (!qItem || typeof qItem !== "object") continue;
       const qId = String(qItem.video_id || qItem.id || "").trim().slice(0, 128);
       const qTitle = String(qItem.title || "").trim().slice(0, 180);
@@ -368,6 +368,56 @@ export class WatchPartyHub {
     return out;
   }
 
+  _sanitizeRequestsList(rawList, ownCode) {
+    if (!Array.isArray(rawList)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") continue;
+      const code = normalizeCode(item.code);
+      if (!code || !VALID_CODE_RE.test(code) || code === ownCode || seen.has(code)) continue;
+      seen.add(code);
+      const name = String(item.name || code).trim().slice(0, 64) || code;
+      const atNum = Number(item.at || Date.now() / 1000);
+      out.push({
+        code,
+        name,
+        at: Number.isFinite(atNum) && atNum > 0 ? atNum : Date.now() / 1000,
+      });
+      if (out.length >= 50) break;
+    }
+    return out;
+  }
+
+  _ensureAccountArrays(acc) {
+    if (!acc) return null;
+    acc.friends = this._sanitizeFriendList(acc.friends, acc.code);
+    acc.incoming_requests = this._sanitizeRequestsList(acc.incoming_requests, acc.code);
+    acc.outgoing_requests = this._sanitizeRequestsList(acc.outgoing_requests, acc.code);
+    return acc;
+  }
+
+  async _pushAccountSync(code) {
+    const ws = this._socketsByCode.get(code);
+    if (!ws) return;
+    const att = this._getAttachment(ws);
+    if (!att || !att.account_owned) return;
+    const rawAcc = await this._loadAccount(code);
+    if (!rawAcc) return;
+    const acc = this._ensureAccountArrays(rawAcc);
+    att.friends = acc.friends;
+    this._setAttachment(ws, att);
+    this._send(ws, {
+      type: "friend_requests",
+      incoming: acc.incoming_requests,
+      outgoing: acc.outgoing_requests,
+    });
+    this._send(ws, {
+      type: "friends_snapshot",
+      friends: await this._buildFriendsSnapshot(att.friends),
+    });
+  }
+
   _roomMembersSummary(hostCode, deck) {
     const key = this._roomKey(hostCode, deck);
     const set = this._rooms.get(key);
@@ -505,7 +555,8 @@ export class WatchPartyHub {
 
   _bumpRev(hostCode, deck) {
     const key = this._roomKey(hostCode, deck);
-    const next = (this._roomRev.get(key) || 0) + 1;
+    const prev = this._roomRev.get(key) || 0;
+    const next = Math.max(Date.now(), prev + 1);
     this._roomRev.set(key, next);
     return next;
   }
@@ -539,7 +590,7 @@ export class WatchPartyHub {
     const hostAtt = hostWs ? this._getAttachment(hostWs) : null;
     const state = hostAtt ? (deck === "music" ? hostAtt.music : hostAtt.video) : null;
     const allowGuest = hostAtt ? hostAtt.allow_guest_control !== false : true;
-    const rev = this._roomRev.get(key) || 1;
+    const rev = this._roomRev.get(key) || this._bumpRev(hostCode, deck);
     const msg = {
       type: "party_state",
       host_code: hostCode,
@@ -641,6 +692,8 @@ export class WatchPartyHub {
         password_hash: passwordHash,
         tokens: [token],
         friends: [],
+        incoming_requests: [],
+        outgoing_requests: [],
         created_at: now,
         last_login_at: now,
       };
@@ -723,8 +776,10 @@ export class WatchPartyHub {
       return jsonResponse({
         ok: true,
         service: "swiftplay-watchparty",
-        version: 2,
+        version: 3,
         auth_supported: true,
+        friend_requests_supported: true,
+        rev_monotonic: true,
         online: this._socketsByCode.size,
         dm_supported: true,
         file_supported: true,
@@ -857,25 +912,18 @@ export class WatchPartyHub {
 
     if (type === "hello") {
       await this._pruneStaleSockets();
-      const account = att.account_owned ? await this._loadAccount(att.code) : null;
+      const rawAccount = att.account_owned ? await this._loadAccount(att.code) : null;
+      const account = rawAccount ? this._ensureAccountArrays(rawAccount) : null;
       const incomingName = String(msg.name || att.name || att.code).trim().slice(0, 64) || att.code;
       const name = account ? account.username : incomingName;
       const avatar = String(msg.avatar_url || "").trim().slice(0, 512);
 
-      const incomingFriends = Array.isArray(msg.friends)
-        ? this._sanitizeFriendList(msg.friends, att.code)
-        : [];
-      let friends = incomingFriends;
+      let friends = [];
       if (account) {
-        const storedFriends = this._sanitizeFriendList(account.friends, att.code);
-        if (incomingFriends.length === 0 && storedFriends.length > 0) {
-          friends = storedFriends;
-        } else if (incomingFriends.length > 0) {
-          friends = this._sanitizeFriendList([...storedFriends, ...incomingFriends], att.code);
-          account.friends = friends;
-          await this._saveAccount(account);
-        }
-      } else if (!Array.isArray(msg.friends)) {
+        friends = this._sanitizeFriendList(account.friends, att.code);
+      } else if (Array.isArray(msg.friends)) {
+        friends = this._sanitizeFriendList(msg.friends, att.code);
+      } else {
         friends = att.friends || [];
       }
 
@@ -917,23 +965,283 @@ export class WatchPartyHub {
         type: "friends_snapshot",
         friends: await this._buildFriendsSnapshot(att.friends),
       });
+      if (account) {
+        this._send(ws, {
+          type: "friend_requests",
+          incoming: account.incoming_requests,
+          outgoing: account.outgoing_requests,
+        });
+      }
       await this._broadcastFriendState(att.code);
       await this._flushInbox(ws, att.code);
       return;
     }
 
+    if (type === "send_friend_request") {
+      await this._pruneStaleSockets();
+      if (!att.account_owned) {
+        this._send(ws, {
+          type: "friend_request_result",
+          ok: false,
+          code: "",
+          error: "Debes iniciar sesión para enviar solicitudes de amistad.",
+        });
+        return;
+      }
+      const targetCode = normalizeCode(msg.to);
+      if (!VALID_CODE_RE.test(targetCode) || targetCode === att.code) {
+        this._send(ws, {
+          type: "friend_request_result",
+          ok: false,
+          code: targetCode,
+          error: "Usuario inválido.",
+        });
+        return;
+      }
+      const rawSender = await this._loadAccount(att.code);
+      const rawTarget = await this._loadAccount(targetCode);
+      if (!rawSender) return;
+      if (!rawTarget) {
+        this._send(ws, {
+          type: "friend_request_result",
+          ok: false,
+          code: targetCode,
+          error: "Ese usuario no existe en WatchParty.",
+        });
+        return;
+      }
+      const senderAcc = this._ensureAccountArrays(rawSender);
+      const targetAcc = this._ensureAccountArrays(rawTarget);
+
+      if (senderAcc.friends.includes(targetCode)) {
+        if (!targetAcc.friends.includes(att.code)) {
+          targetAcc.friends = this._sanitizeFriendList([...targetAcc.friends, att.code], targetCode);
+          await this._saveAccount(targetAcc);
+          await this._pushAccountSync(targetCode);
+          await this._broadcastFriendState(att.code);
+        }
+        await this._pushAccountSync(att.code);
+        this._send(ws, {
+          type: "friend_request_result",
+          ok: true,
+          status: "already_friends",
+          code: targetCode,
+          name: targetAcc.username,
+          message: `@${targetAcc.username} ya está en tus amigos.`,
+        });
+        return;
+      }
+
+      if (senderAcc.incoming_requests.some((r) => r.code === targetCode)) {
+        senderAcc.incoming_requests = senderAcc.incoming_requests.filter((r) => r.code !== targetCode);
+        senderAcc.outgoing_requests = senderAcc.outgoing_requests.filter((r) => r.code !== targetCode);
+        targetAcc.incoming_requests = targetAcc.incoming_requests.filter((r) => r.code !== att.code);
+        targetAcc.outgoing_requests = targetAcc.outgoing_requests.filter((r) => r.code !== att.code);
+        senderAcc.friends = this._sanitizeFriendList([...senderAcc.friends, targetCode], att.code);
+        targetAcc.friends = this._sanitizeFriendList([...targetAcc.friends, att.code], targetCode);
+        await this._saveAccount(senderAcc);
+        await this._saveAccount(targetAcc);
+        await this._pushAccountSync(att.code);
+        await this._pushAccountSync(targetCode);
+        await this._broadcastFriendState(att.code);
+        await this._broadcastFriendState(targetCode);
+        const targetWs = this._socketsByCode.get(targetCode);
+        if (targetWs) {
+          this._send(targetWs, {
+            type: "party_notice",
+            message: `@${senderAcc.username} aceptó tu solicitud de amistad.`,
+          });
+        }
+        this._send(ws, {
+          type: "friend_request_result",
+          ok: true,
+          status: "accepted",
+          code: targetCode,
+          name: targetAcc.username,
+          message: `Ahora tú y @${targetAcc.username} son amigos.`,
+        });
+        return;
+      }
+
+      if (senderAcc.outgoing_requests.some((r) => r.code === targetCode)) {
+        this._send(ws, {
+          type: "friend_request_result",
+          ok: true,
+          status: "already_pending",
+          code: targetCode,
+          name: targetAcc.username,
+          message: `Ya enviaste una solicitud a @${targetAcc.username}.`,
+        });
+        return;
+      }
+
+      const now = Date.now() / 1000;
+      senderAcc.outgoing_requests = this._sanitizeRequestsList(
+        [{ code: targetCode, name: targetAcc.username, at: now }, ...senderAcc.outgoing_requests],
+        att.code
+      );
+      targetAcc.incoming_requests = this._sanitizeRequestsList(
+        [{ code: att.code, name: senderAcc.username, at: now }, ...targetAcc.incoming_requests],
+        targetCode
+      );
+      await this._saveAccount(senderAcc);
+      await this._saveAccount(targetAcc);
+      await this._pushAccountSync(att.code);
+      await this._pushAccountSync(targetCode);
+      const targetWs = this._socketsByCode.get(targetCode);
+      if (targetWs) {
+        this._send(targetWs, {
+          type: "party_notice",
+          message: `@${senderAcc.username} te envió una solicitud de amistad.`,
+        });
+      }
+      this._send(ws, {
+        type: "friend_request_result",
+        ok: true,
+        status: "sent",
+        code: targetCode,
+        name: targetAcc.username,
+        message: `Solicitud enviada a @${targetAcc.username}.`,
+      });
+      return;
+    }
+
+    if (type === "respond_friend_request") {
+      await this._pruneStaleSockets();
+      if (!att.account_owned) return;
+      const fromCode = normalizeCode(msg.from);
+      const accept = Boolean(msg.accept);
+      if (!VALID_CODE_RE.test(fromCode) || fromCode === att.code) return;
+
+      const rawMe = await this._loadAccount(att.code);
+      if (!rawMe) return;
+      const meAcc = this._ensureAccountArrays(rawMe);
+      const rawOther = await this._loadAccount(fromCode);
+      const otherAcc = rawOther ? this._ensureAccountArrays(rawOther) : null;
+
+      meAcc.incoming_requests = meAcc.incoming_requests.filter((r) => r.code !== fromCode);
+      if (accept) {
+        meAcc.outgoing_requests = meAcc.outgoing_requests.filter((r) => r.code !== fromCode);
+      }
+      if (otherAcc) {
+        otherAcc.outgoing_requests = otherAcc.outgoing_requests.filter((r) => r.code !== att.code);
+        if (accept) {
+          otherAcc.incoming_requests = otherAcc.incoming_requests.filter((r) => r.code !== att.code);
+        }
+      }
+
+      if (accept && otherAcc) {
+        meAcc.friends = this._sanitizeFriendList([...meAcc.friends, fromCode], att.code);
+        otherAcc.friends = this._sanitizeFriendList([...otherAcc.friends, att.code], fromCode);
+        await this._saveAccount(meAcc);
+        await this._saveAccount(otherAcc);
+        await this._pushAccountSync(att.code);
+        await this._pushAccountSync(fromCode);
+        await this._broadcastFriendState(att.code);
+        await this._broadcastFriendState(fromCode);
+        const otherWs = this._socketsByCode.get(fromCode);
+        if (otherWs) {
+          this._send(otherWs, {
+            type: "party_notice",
+            message: `@${meAcc.username} aceptó tu solicitud de amistad.`,
+          });
+        }
+        this._send(ws, {
+          type: "friend_request_result",
+          ok: true,
+          status: "accepted",
+          code: fromCode,
+          name: otherAcc.username,
+          message: `@${otherAcc.username} ahora es tu amigo.`,
+        });
+      } else {
+        await this._saveAccount(meAcc);
+        if (otherAcc) await this._saveAccount(otherAcc);
+        await this._pushAccountSync(att.code);
+        await this._pushAccountSync(fromCode);
+        this._send(ws, {
+          type: "friend_request_result",
+          ok: true,
+          status: "rejected",
+          code: fromCode,
+          message: "Solicitud rechazada.",
+        });
+      }
+      return;
+    }
+
+    if (type === "cancel_friend_request") {
+      await this._pruneStaleSockets();
+      if (!att.account_owned) return;
+      const toCode = normalizeCode(msg.to);
+      if (!VALID_CODE_RE.test(toCode) || toCode === att.code) return;
+
+      const rawMe = await this._loadAccount(att.code);
+      if (!rawMe) return;
+      const meAcc = this._ensureAccountArrays(rawMe);
+      meAcc.outgoing_requests = meAcc.outgoing_requests.filter((r) => r.code !== toCode);
+      await this._saveAccount(meAcc);
+
+      const rawOther = await this._loadAccount(toCode);
+      if (rawOther) {
+        const otherAcc = this._ensureAccountArrays(rawOther);
+        otherAcc.incoming_requests = otherAcc.incoming_requests.filter((r) => r.code !== att.code);
+        await this._saveAccount(otherAcc);
+      }
+
+      await this._pushAccountSync(att.code);
+      await this._pushAccountSync(toCode);
+      this._send(ws, {
+        type: "friend_request_result",
+        ok: true,
+        status: "cancelled",
+        code: toCode,
+        message: "Solicitud cancelada.",
+      });
+      return;
+    }
+
+    if (type === "remove_friend") {
+      await this._pruneStaleSockets();
+      const targetCode = normalizeCode(msg.code);
+      if (!VALID_CODE_RE.test(targetCode) || targetCode === att.code) return;
+
+      if (att.account_owned) {
+        const rawMe = await this._loadAccount(att.code);
+        if (rawMe) {
+          const meAcc = this._ensureAccountArrays(rawMe);
+          meAcc.friends = meAcc.friends.filter((fc) => fc !== targetCode);
+          await this._saveAccount(meAcc);
+        }
+        const rawOther = await this._loadAccount(targetCode);
+        if (rawOther) {
+          const otherAcc = this._ensureAccountArrays(rawOther);
+          otherAcc.friends = otherAcc.friends.filter((fc) => fc !== att.code);
+          await this._saveAccount(otherAcc);
+        }
+        await this._pushAccountSync(att.code);
+        await this._pushAccountSync(targetCode);
+      } else {
+        att.friends = (att.friends || []).filter((fc) => fc !== targetCode);
+        this._setAttachment(ws, att);
+        this._send(ws, {
+          type: "friends_snapshot",
+          friends: await this._buildFriendsSnapshot(att.friends),
+        });
+      }
+      return;
+    }
+
     if (type === "set_friends") {
       await this._pruneStaleSockets();
+      if (att.account_owned) {
+        await this._pushAccountSync(att.code);
+        await this._flushInbox(ws, att.code);
+        return;
+      }
       const friends = this._sanitizeFriendList(msg.friends, att.code);
       att.friends = friends;
       this._setAttachment(ws, att);
-      if (att.account_owned) {
-        const account = await this._loadAccount(att.code);
-        if (account) {
-          account.friends = friends;
-          await this._saveAccount(account);
-        }
-      }
       this._send(ws, {
         type: "friends_snapshot",
         friends: await this._buildFriendsSnapshot(att.friends),

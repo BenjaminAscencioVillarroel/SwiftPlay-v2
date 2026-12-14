@@ -48,6 +48,12 @@ export function formatCapturedMouse(e) {
   return [...buildModifierPrefix(e), mb].join("+");
 }
 
+export function formatCapturedWheel(e) {
+  const parts = buildModifierPrefix(e);
+  if (!parts.length || !e.deltaY) return "";
+  return [...parts, e.deltaY < 0 ? "WheelUp" : "WheelDown"].join("+");
+}
+
 export function createSettingsController({
   state,
   overlayManager,
@@ -386,7 +392,7 @@ export function createSettingsController({
           <span style="font-size:12px;color:var(--muted);font-weight:700">ATAJOS GLOBALES (JUEGOS Y SEGUNDO PLANO)</span>
           <button class="subtab-pill" type="button" data-action="reset-global-hotkeys" style="padding:3px 10px;font-size:11.5px">Restaurar</button>
         </div>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:-4px">Haz clic en un botón y presiona teclas o botones laterales del mouse (ej: Alt+Mouse4 / Alt+Mouse5).</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:-4px">Haz clic en un botón y presiona teclas, botones laterales o rueda con Alt/Ctrl (ej: Alt+Mouse4 / Alt+WheelUp).</div>
         ${HOTKEY_SLOTS.map(([slot, label]) => {
           const isRec = state.recordingHotkey === slot;
           const val = (state.globalHotkeys && state.globalHotkeys[slot]) || "";

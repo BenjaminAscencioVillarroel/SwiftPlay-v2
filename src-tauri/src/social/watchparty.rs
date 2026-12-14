@@ -48,6 +48,7 @@ struct WpRuntime {
     stop_flag: Option<Arc<AtomicBool>>,
     status: WpStatusPayload,
     config: WpConnectConfig,
+    active_party_host: Option<String>,
 }
 
 static WP_RUNTIME: OnceLock<Mutex<WpRuntime>> = OnceLock::new();
@@ -72,6 +73,7 @@ fn wp_state() -> &'static Mutex<WpRuntime> {
             stop_flag: None,
             status: WpStatusPayload::default(),
             config: WpConnectConfig::default(),
+            active_party_host: None,
         })
     })
 }
@@ -395,6 +397,22 @@ pub fn wp_connect(
                             let _ = tx.send(txt);
                         }
 
+                        let rejoin_host = wp_state()
+                            .lock()
+                            .ok()
+                            .and_then(|rt| rt.active_party_host.clone())
+                            .filter(|h| !h.is_empty() && h != &hello_cfg.code);
+                        if let Some(host_code) = rejoin_host {
+                            crate::append_app_log("WATCHPARTY", &format!("auto_rejoin host={host_code}"));
+                            if let Ok(txt) = serde_json::to_string(&json!({
+                                "type": "join_party",
+                                "host_code": host_code,
+                                "deck": "music",
+                            })) {
+                                let _ = tx.send(txt);
+                            }
+                        }
+
                         emit_status(&app_bg, true, false, hello_cfg.code.clone(), String::new());
 
                         let stop_write = stop_flag.clone();
@@ -558,6 +576,12 @@ fn handle_incoming_msg(app: &AppHandle, raw: &str) {
         "lookup_result" => {
             let _ = app.emit("wp-lookup-result", v);
         }
+        "friend_requests" => {
+            let _ = app.emit("wp-friend-requests", v);
+        }
+        "friend_request_result" => {
+            let _ = app.emit("wp-friend-request-result", v);
+        }
         "party_state" => {
             let _ = app.emit("wp-party-state", v);
         }
@@ -578,6 +602,9 @@ fn handle_incoming_msg(app: &AppHandle, raw: &str) {
 pub fn wp_disconnect(app: AppHandle) -> Result<bool, String> {
     let my_gen = WP_CONNECT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let app_bg = app.clone();
+    if let Ok(mut rt) = wp_state().lock() {
+        rt.active_party_host = None;
+    }
     std::thread::spawn(move || {
         crate::append_app_log("WATCHPARTY", "disconnect");
         stop_existing_worker();
@@ -667,6 +694,10 @@ pub async fn wp_join_music_party(host_code: String) -> Result<bool, String> {
     if clean.len() < 3 {
         return Err("Código o usuario de sala inválido.".to_string());
     }
+    if let Ok(mut rt) = wp_state().lock() {
+        rt.active_party_host = Some(clean.clone());
+    }
+    crate::append_app_log("WATCHPARTY", &format!("join_party host={clean}"));
     Ok(send_json(json!({
         "type": "join_party",
         "host_code": clean,
@@ -676,9 +707,66 @@ pub async fn wp_join_music_party(host_code: String) -> Result<bool, String> {
 
 #[tauri::command]
 pub async fn wp_leave_music_party() -> Result<bool, String> {
+    if let Ok(mut rt) = wp_state().lock() {
+        rt.active_party_host = None;
+    }
+    crate::append_app_log("WATCHPARTY", "leave_party");
     Ok(send_json(json!({
         "type": "leave_party",
         "deck": "music",
+    })))
+}
+
+#[tauri::command]
+pub async fn wp_send_friend_request(to: String) -> Result<bool, String> {
+    let clean = sanitize_code(&to);
+    if clean.len() < 3 {
+        return Err("Usuario inválido.".to_string());
+    }
+    crate::append_app_log("WATCHPARTY", &format!("send_friend_request to={clean}"));
+    Ok(send_json(json!({
+        "type": "send_friend_request",
+        "to": clean,
+    })))
+}
+
+#[tauri::command]
+pub async fn wp_respond_friend_request(from: String, accept: bool) -> Result<bool, String> {
+    let clean = sanitize_code(&from);
+    if clean.len() < 3 {
+        return Err("Usuario inválido.".to_string());
+    }
+    crate::append_app_log("WATCHPARTY", &format!("respond_friend_request from={clean} accept={accept}"));
+    Ok(send_json(json!({
+        "type": "respond_friend_request",
+        "from": clean,
+        "accept": accept,
+    })))
+}
+
+#[tauri::command]
+pub async fn wp_cancel_friend_request(to: String) -> Result<bool, String> {
+    let clean = sanitize_code(&to);
+    if clean.len() < 3 {
+        return Err("Usuario inválido.".to_string());
+    }
+    crate::append_app_log("WATCHPARTY", &format!("cancel_friend_request to={clean}"));
+    Ok(send_json(json!({
+        "type": "cancel_friend_request",
+        "to": clean,
+    })))
+}
+
+#[tauri::command]
+pub async fn wp_remove_friend(code: String) -> Result<bool, String> {
+    let clean = sanitize_code(&code);
+    if clean.len() < 3 {
+        return Err("Usuario inválido.".to_string());
+    }
+    crate::append_app_log("WATCHPARTY", &format!("remove_friend code={clean}"));
+    Ok(send_json(json!({
+        "type": "remove_friend",
+        "code": clean,
     })))
 }
 
@@ -784,6 +872,9 @@ pub async fn wp_logout(
     username: String,
     token: String,
 ) -> Result<bool, String> {
+    if let Ok(mut rt) = wp_state().lock() {
+        rt.active_party_host = None;
+    }
     stop_existing_worker();
     let clean_user = username.trim().to_string();
     let clean_token = token.trim().to_string();

@@ -171,6 +171,8 @@ pub struct GlobalHotkeysConfig {
     pub music_toggle: String,
     pub music_next: String,
     pub music_prev: String,
+    pub vol_up: String,
+    pub vol_down: String,
 }
 
 impl Default for GlobalHotkeysConfig {
@@ -181,6 +183,8 @@ impl Default for GlobalHotkeysConfig {
             music_toggle: "Alt+3".to_string(),
             music_next: "Alt+Mouse5".to_string(),
             music_prev: "Alt+Mouse4".to_string(),
+            vol_up: "Alt+WheelUp".to_string(),
+            vol_down: "Alt+WheelDown".to_string(),
         }
     }
 }

@@ -33,7 +33,7 @@ Documentación técnica de **Escuchar juntos** en YT Music: cuentas únicas en C
 ## 3. Protocolo Worker y Comandos Tauri
 
 ### Endpoints HTTP (`watchparty_relay/src/index.js`)
-* `GET /health` o `GET /` → `{ ok, service, version: 2, auth_supported: true, online, dm_supported, file_supported }`
+* `GET /health` o `GET /` → `{ ok, service, version: 3, auth_supported: true, friend_requests_supported: true, online, dm_supported, file_supported }`
 * `GET /api/check-username?u=<usuario>` → `{ ok, valid, available, username }`
 * `POST /api/register` → `{ username, password }`
 * `POST /api/login` → `{ username, password }`
@@ -41,13 +41,16 @@ Documentación técnica de **Escuchar juntos** en YT Music: cuentas únicas en C
 
 ### Comandos Tauri (`src-tauri/src/social/watchparty.rs`)
 * **Auth & Relay:** `wp_register`, `wp_login`, `wp_logout`, `wp_check_username`, `wp_relay_health`.
-* **Sesión WebSocket y Salas:** `wp_get_status`, `wp_connect`, `wp_disconnect`, `wp_update_presence`, `wp_set_friends`, `wp_lookup_code`, `wp_join_music_party`, `wp_leave_music_party`, `wp_party_sync`.
+* **Solicitudes y Amigos (mutuos):** `wp_send_friend_request`, `wp_respond_friend_request`, `wp_cancel_friend_request`, `wp_remove_friend` (además de `wp_set_friends`/`wp_lookup_code` legacy).
+* **Sesión WebSocket y Salas:** `wp_get_status`, `wp_connect`, `wp_disconnect`, `wp_update_presence`, `wp_join_music_party`, `wp_leave_music_party`, `wp_party_sync`.
 
 ### Eventos Tauri emitidos hacia la UI
 * `wp-status` (`{ connected, connecting, code, error }`)
 * `wp-auth-expired` (`{ username, code }`)
 * `wp-friends` (`{ friends }`)
 * `wp-friend-update` (`{ friend }`)
+* `wp-friend-requests` (`{ incoming, outgoing }`)
+* `wp-friend-request-result` (`{ ok, status, code, name, message, error }`)
 * `wp-lookup-result` (`{ code, found, name, avatar_url, status }`)
 * `wp-party-state` (`{ host_code, host_name, deck, reason, action, rev, state, updated_by, updated_by_name, allow_guest_control, members }`)
 * `wp-party-members` (`{ host_code, deck, members, allow_guest_control }`)
@@ -55,10 +58,20 @@ Documentación técnica de **Escuchar juntos** en YT Music: cuentas únicas en C
 
 ---
 
+## 3.1 Solicitudes de amistad mutuas y sincronización de audio
+
+* **Solicitudes mutuas (`send_friend_request` / `respond_friend_request` / `cancel_friend_request` / `remove_friend`):** el Worker valida primero que la cuenta destino exista en `account:<username_lower>`. Si no existe, rechaza con `"Ese usuario no existe en WatchParty."`. Al aceptar, ambos usuarios quedan agregados en `account.friends` y la lista del servidor es autoritativa; al eliminar un amigo, se remueve de ambos lados. Si ambos usuarios se envían solicitud mutuamente, se auto-aceptan.
+* **Compensación de latencia por ancla temporal (`wpPendingAnchor`):** al recibir `party_state` con una canción nueva, `controller.js` guarda `{ videoId, basePos, receivedAtMs, dur, paused }`. Al terminar `resolveAndPlayMusic` (`invokeYtmResolveAudio`, 1–4 s después) y en `loadedmetadata`/`canplay`, `computeAnchorPos()` suma el tiempo transcurrido real para arrancar sin desfase inicial.
+* **Volumen/mute sin spam de red:** `syncMusicElementState({ skipWpSync: true })` evita emitir `party_sync` cuando solo cambia el volumen o mute local.
+* **Propagación de cola y radio:** el invitado omite `ytm_get_radio` cuando entra vía `fromWpSync` para no pisar la cola del anfitrión; cuando el anfitrión completa `ytm_get_radio`, emite `pushWpPartyAction("queue")` para propagar la lista completa.
+* **Reconexión resiliente:** `watchparty.rs` recuerda `active_party_host` en `WpRuntime` y envía automáticamente `join_party` tras `hello` si el WebSocket se reconecta dentro de una sala.
+
+---
+
 ## 4. Instancia de pruebas aislada (`--wp-test`)
 
 * Desde **Ajustes → Discord y WP**, el botón **Abrir copia test** invoca `spawn_wp_test_instance`.
-* Copia/inicializa `%LOCALAPPDATA%\SwiftPlay-v2\wp_test\state.json` (heredando `watchparty_relay_url`, desactivando `discord_auto_connect` y pre-agregando el usuario principal como amigo) y lanza `swiftplay-v2.exe --wp-test` con `WEBVIEW2_USER_DATA_FOLDER` separado en `wp_test\webview2`.
+* Copia/inicializa `%LOCALAPPDATA%\SwiftPlay-v2\wp_test\state.json` (heredando `watchparty_relay_url` y desactivando `discord_auto_connect`) y lanza `swiftplay-v2.exe --wp-test` con `WEBVIEW2_USER_DATA_FOLDER` separado en `wp_test\webview2`.
 * Identificador visual en UI: badge amarillo **`Test`** (`.yt-test-badge`) dentro del chip de cuenta y título `SwiftPlay v2 [TEST WP]`.
 * Si `wp_test` aún no tiene sesión guardada, la instancia `--wp-test` inicia sesión automáticamente con la cuenta compartida de pruebas `test` (`test123`), pudiendo cambiarla en cualquier momento con **Cerrar sesión**.
 * Logs separados en el archivo `swiftplay_debug.log` de cada perfil (`[MAIN]` vs `[TEST]`), permitiendo probar host + invitado lado a lado sin tocar la instancia principal y cerrándose por completo (`std::process::exit(0)`) al salir.

@@ -40,6 +40,8 @@ pub fn parse_hotkey(spec: &str) -> Option<ParsedHotkey> {
             "mouse3" | "mbutton" => mouse_btn = 3,
             "mouse4" | "xbutton1" => mouse_btn = 4,
             "mouse5" | "xbutton2" => mouse_btn = 5,
+            "wheelup" | "mwheelup" | "scrollup" => mouse_btn = 6,
+            "wheeldown" | "mwheeldown" | "scrolldown" => mouse_btn = 7,
             "space" | "espacio" => vk = 0x20,
             "tab" => vk = 0x09,
             "enter" | "return" => vk = 0x0D,
@@ -112,7 +114,7 @@ fn dispatch_action(app: &AppHandle, action: &'static str) {
     match action {
         "discord_mute" => crate::webviews::discord::toggle_discord_mute(app),
         "discord_deafen" => crate::webviews::discord::toggle_discord_deafen(app),
-        "music_toggle" | "music_next" | "music_prev" => {
+        "music_toggle" | "music_next" | "music_prev" | "vol_up" | "vol_down" => {
             let _ = app.emit(
                 "global-hotkey",
                 serde_json::json!({ "action": action }),
@@ -154,6 +156,7 @@ mod win_hk {
     pub const WM_QUIT: u32 = 0x0012;
     const WM_HOTKEY: u32 = 0x0312;
     const WH_MOUSE_LL: i32 = 14;
+    const WM_MOUSEWHEEL: usize = 0x020A;
     const WM_MBUTTONDOWN: usize = 0x0207;
     const WM_XBUTTONDOWN: usize = 0x020B;
 
@@ -232,12 +235,26 @@ mod win_hk {
         w_param: usize,
         l_param: isize,
     ) -> isize {
-        if n_code < 0 || (w_param != WM_XBUTTONDOWN && w_param != WM_MBUTTONDOWN) {
+        if n_code < 0
+            || (w_param != WM_XBUTTONDOWN
+                && w_param != WM_MBUTTONDOWN
+                && w_param != WM_MOUSEWHEEL)
+        {
             return CallNextHookEx(0, n_code, w_param, l_param);
         }
 
         let btn = if w_param == WM_MBUTTONDOWN {
             3u8
+        } else if w_param == WM_MOUSEWHEEL {
+            let info = &*(l_param as *const MsllHookStruct);
+            let delta = ((info.mouse_data >> 16) as u16) as i16;
+            if delta > 0 {
+                6u8
+            } else if delta < 0 {
+                7u8
+            } else {
+                0u8
+            }
         } else {
             let info = &*(l_param as *const MsllHookStruct);
             let xbtn = (info.mouse_data >> 16) & 0xffff;
@@ -293,12 +310,14 @@ mod win_hk {
             }
         }
 
-        let specs: [(i32, &'static str, &str); 5] = [
+        let specs: [(i32, &'static str, &str); 7] = [
             (1, "discord_mute", &cfg.discord_mute),
             (2, "discord_deafen", &cfg.discord_deafen),
             (3, "music_toggle", &cfg.music_toggle),
             (4, "music_next", &cfg.music_next),
             (5, "music_prev", &cfg.music_prev),
+            (6, "vol_up", &cfg.vol_up),
+            (7, "vol_down", &cfg.vol_down),
         ];
 
         let mut new_mouse = Vec::new();
@@ -489,6 +508,22 @@ mod tests {
                 mods: MOD_ALT,
                 vk: 0,
                 mouse_btn: 4
+            })
+        );
+        assert_eq!(
+            parse_hotkey("Alt+WheelUp"),
+            Some(ParsedHotkey {
+                mods: MOD_ALT,
+                vk: 0,
+                mouse_btn: 6
+            })
+        );
+        assert_eq!(
+            parse_hotkey("Alt+WheelDown"),
+            Some(ParsedHotkey {
+                mods: MOD_ALT,
+                vk: 0,
+                mouse_btn: 7
             })
         );
         assert_eq!(

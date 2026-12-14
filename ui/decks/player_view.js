@@ -13,6 +13,7 @@ export function renderPlayerView(state, animate) {
         ? "watchparty"
         : "queue";
     const wp = state.watchparty || {};
+    const partyMembers = (wp.partyHostCode && Array.isArray(wp.partyMembers)) ? wp.partyMembers : [];
     const wpReadOnly = Boolean(
       wp.partyHostCode && wp.partyHostCode !== wp.myCode && !wp.partyAllowGuestControl
     );
@@ -139,7 +140,26 @@ export function renderPlayerView(state, animate) {
               <button type="button" class="music-back-arrow" data-action="minimize-music" aria-label="Volver [R]" title="Minimizar reproductor [R]">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
               </button>
-              <span class="dc-status-pill music-status-float" id="music-status-pill">${esc(statusLabel)}</span>
+              <div class="music-cover-top-right">
+                <span class="dc-status-pill music-status-float" id="music-status-pill">${esc(statusLabel)}</span>
+                ${wp.partyHostCode && partyMembers.length ? `
+                  <button type="button" class="music-wp-room-list" data-ytm-rtab="watchparty" title="Abrir Escuchar juntos">
+                    <div class="music-wp-room-head">
+                      <span class="wp-tab-dot"></span>
+                      <span>En sala (${partyMembers.length})</span>
+                    </div>
+                    <div class="music-wp-room-members">
+                      ${partyMembers.map((m) => `
+                        <div class="music-wp-room-member">
+                          <span class="music-wp-room-ava">${esc(initial(m.name || m.code))}</span>
+                          <span class="music-wp-room-name">${esc(m.name || m.code)}</span>
+                          ${m.is_host ? `<span class="music-wp-room-host">Host</span>` : ""}
+                        </div>
+                      `).join("")}
+                    </div>
+                  </button>
+                ` : ""}
+              </div>
             </div>
             <div class="vol-hud" id="music-vol-hud"></div>
             <div class="music-cover-content">

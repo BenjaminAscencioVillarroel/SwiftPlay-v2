@@ -11,7 +11,7 @@ import { createYoutubeFeedController } from "./modules/youtube/video_feed.js";
 import { createDiscordController } from "./modules/discord/controller.js";
 import { createGeminiController } from "./modules/gemini/controller.js";
 import { platIdToTicketArea, formatNowTicketStamp, createTicketsController } from "./modules/tickets/controller.js";
-import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSettingsController } from "./modules/settings/controller.js";
+import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, formatCapturedWheel, createSettingsController } from "./modules/settings/controller.js";
 import { createWatchPartyController } from "./modules/watchparty/controller.js";
 
 (function () {
@@ -32,6 +32,8 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     music_toggle: "Alt+3",
     music_next: "Alt+Mouse5",
     music_prev: "Alt+Mouse4",
+    vol_up: "Alt+WheelUp",
+    vol_down: "Alt+WheelDown",
   };
   const HOTKEY_SLOTS = [
     ["discord_mute", "Mutear / desmutear micrófono en Discord"],
@@ -39,6 +41,8 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     ["music_toggle", "Pausar / reanudar YT Music"],
     ["music_next", "Siguiente canción en YT Music"],
     ["music_prev", "Canción anterior en YT Music"],
+    ["vol_up", "Subir volumen +5% (música / video / directo)"],
+    ["vol_down", "Bajar volumen -5% (música / video / directo)"],
   ];
 
   const state = {
@@ -151,6 +155,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     ytmSearch: { query: "", loading: false, error: "", tracks: [], collections: [], artists: [], reqSeq: 0 },
     ytmLibrary: { loading: false, error: "", shelves: [], tracks: [], reqSeq: 0 },
     ytmHistory: { loading: false, error: "", shelves: [], tracks: [], reqSeq: 0 },
+    ytmAnimateShelvesOnly: false,
     ytmPlaylistView: null,
     ytmArtistView: null,
     ytmRightTab: "queue",
@@ -223,6 +228,10 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       allowGuestControl: true,
       friends: [],
       friendsLive: [],
+      incomingRequests: [],
+      outgoingRequests: [],
+      addBusy: false,
+      addError: "",
       partyHostCode: "",
       partyHostName: "",
       partyAllowGuestControl: true,
@@ -757,7 +766,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     document.querySelectorAll(".music-big-cover").forEach((el) => {
       el.classList.toggle("is-paused", Boolean(state.musicPaused));
     });
-    if (!opts || !opts.fromWpSync) {
+    if (!opts || (!opts.fromWpSync && !opts.skipWpSync)) {
       pushWpPartyAction(state.musicPaused ? "pause" : "play");
     }
   }
@@ -1032,7 +1041,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     }
   }
 
-  async function ensureYtmLibrary(force = false) {
+  async function ensureYtmLibrary(force = false, skipInitialRender = false) {
     const lib = state.ytmLibrary;
     if (!state.ytAccount || !state.ytAccount.authenticated) {
       lib.loading = false;
@@ -1042,7 +1051,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     if (!force && (lib.loading || lib.shelves.length)) return;
     const seq = ++lib.reqSeq;
     lib.loading = true;
-    if (state.platform === "ytmusic" && state.subtab === "Mi música" && !state.playerOpen) renderContent(false);
+    if (!skipInitialRender && state.platform === "ytmusic" && state.subtab === "Mi música" && !state.playerOpen) renderContent(false);
     try {
       const res = await tauriInvoke("ytm_get_library", { force });
       if (seq !== state.ytmLibrary.reqSeq) return;
@@ -1056,10 +1065,21 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       if (seq !== state.ytmLibrary.reqSeq) return;
       lib.loading = false;
     }
-    if (state.platform === "ytmusic" && state.subtab === "Mi música" && !state.playerOpen) renderContent(true);
+    if (state.platform === "ytmusic" && state.subtab === "Mi música" && !state.playerOpen) {
+      const hasLocal = Array.isArray(state.musicSavedItems) && state.musicSavedItems.length > 0;
+      const hasNewShelves = lib.shelves.length > 0;
+      if (!hasNewShelves) {
+        renderContent(false);
+      } else if (hasLocal) {
+        state.ytmAnimateShelvesOnly = true;
+        renderContent(true);
+      } else {
+        renderContent(true);
+      }
+    }
   }
 
-  async function ensureYtmHistory(force = false) {
+  async function ensureYtmHistory(force = false, skipInitialRender = false) {
     const hist = state.ytmHistory;
     if (!state.ytAccount || !state.ytAccount.authenticated) {
       hist.loading = false;
@@ -1069,7 +1089,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     if (!force && (hist.loading || hist.shelves.length)) return;
     const seq = ++hist.reqSeq;
     hist.loading = true;
-    if (state.platform === "ytmusic" && state.subtab === "Historial" && !state.playerOpen) renderContent(false);
+    if (!skipInitialRender && state.platform === "ytmusic" && state.subtab === "Historial" && !state.playerOpen) renderContent(false);
     try {
       const res = await tauriInvoke("ytm_get_history", { force });
       if (seq !== state.ytmHistory.reqSeq) return;
@@ -1083,7 +1103,18 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       if (seq !== state.ytmHistory.reqSeq) return;
       hist.loading = false;
     }
-    if (state.platform === "ytmusic" && state.subtab === "Historial" && !state.playerOpen) renderContent(true);
+    if (state.platform === "ytmusic" && state.subtab === "Historial" && !state.playerOpen) {
+      const hasLocal = Array.isArray(state.historyMusic) && state.historyMusic.length > 0;
+      const hasNewShelves = hist.shelves.length > 0;
+      if (!hasNewShelves) {
+        renderContent(false);
+      } else if (hasLocal) {
+        state.ytmAnimateShelvesOnly = true;
+        renderContent(true);
+      } else {
+        renderContent(true);
+      }
+    }
   }
 
   function computeActiveLyricIndex(lines, curSec) {
@@ -1379,7 +1410,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       }
     }
 
-    if (isAtQueueEnd) {
+    if (isAtQueueEnd && !(opts && opts.fromWpSync)) {
       state.ytmRadioLoading = true;
       tauriInvoke("ytm_get_radio", {
         videoId: track.id,
@@ -1390,15 +1421,21 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
           if (seq !== musicAudioReqSeq) return;
           const radioList = (Array.isArray(radioRaw) ? radioRaw : []).map(normalizeYtmItem).filter((x) => x && x.id);
           if (radioList.length) {
+            let queueUpdated = false;
             if (keepCurrentQueue && state.musicQueue.length > 0) {
               const seenIds = new Set(state.musicQueue.map((x) => x.id));
               const appended = radioList.filter((x) => !seenIds.has(x.id));
               if (appended.length) {
                 state.musicQueue = [...state.musicQueue, ...appended];
+                queueUpdated = true;
               }
             } else {
               state.musicQueue = [track, ...radioList.filter((x) => x.id !== track.id)];
               state.musicQueueAnimateOnce = true;
+              queueUpdated = true;
+            }
+            if (queueUpdated) {
+              pushWpPartyAction("queue");
             }
           }
           if (state.playerOpen && state.playerKind === "music") renderContent(false);
@@ -1431,7 +1468,9 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
         }
       }
       if (stream.duration_sec > 0) state.musicDurSec = stream.duration_sec;
-      const startPos = Number((opts && opts.targetPos) || 0);
+      const startPos = (opts && opts.fromWpSync)
+        ? wpCtrl.getPendingStartPos(track.id)
+        : Number((opts && opts.targetPos) || 0);
       attachMusicAudio(stream, startPos);
       state.musicLoading = false;
       if (opts && opts.targetPaused) {
@@ -1443,8 +1482,6 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       renderBottomBar();
       if (!(opts && opts.fromWpSync)) {
         pushWpPartyAction("track");
-      } else {
-        pushWpPresence(false);
       }
       if (state.playerOpen && state.playerKind === "music") {
         if (filledThumb) {
@@ -3504,6 +3541,36 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     }
   }
 
+  function syncShelfBlockArrows(block) {
+    if (!block) return;
+    const row = block.querySelector(".shelf-row");
+    const prevBtn = block.querySelector('.shelf-arrow[data-dir="-1"]');
+    const nextBtn = block.querySelector('.shelf-arrow[data-dir="1"]');
+    if (!row) return;
+    const maxScroll = Math.max(0, row.scrollWidth - row.clientWidth);
+    const canScroll = maxScroll > 6 && !!(prevBtn && nextBtn);
+    block.classList.toggle("can-scroll", canScroll);
+    if (!canScroll) return;
+    const atStart = row.scrollLeft <= 2;
+    const atEnd = row.scrollLeft >= maxScroll - 2;
+    prevBtn.classList.toggle("is-disabled", atStart);
+    nextBtn.classList.toggle("is-disabled", atEnd);
+    if (atStart) prevBtn.setAttribute("tabindex", "-1");
+    else prevBtn.removeAttribute("tabindex");
+    if (atEnd) nextBtn.setAttribute("tabindex", "-1");
+    else nextBtn.removeAttribute("tabindex");
+    if (!row.dataset.shelfScrollBound) {
+      row.dataset.shelfScrollBound = "1";
+      row.addEventListener("scroll", () => syncShelfBlockArrows(block), { passive: true });
+    }
+  }
+
+  function syncShelfArrows() {
+    const area = document.getElementById("content-area");
+    if (!area) return;
+    area.querySelectorAll(".shelf-block").forEach(syncShelfBlockArrows);
+  }
+
   function renderContent(animate) {
     const area = document.getElementById("content-area");
     const pip = document.getElementById("sp-mini-pip");
@@ -3573,7 +3640,11 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     } else {
       area.innerHTML = safeRender(state.platform || "Video", () => SP.views.renderVideoOrLive(state, animate));
     }
-    requestAnimationFrame(() => syncAllOverlays(false));
+    state.ytmAnimateShelvesOnly = false;
+    requestAnimationFrame(() => {
+      syncAllOverlays(false);
+      syncShelfArrows();
+    });
   }
 
   function ensureDiscordEventListeners() {
@@ -3791,7 +3862,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
 
     evApi.listen("global-hotkey", (ev) => {
       const act = ev && ev.payload && ev.payload.action;
-      if (!act) return;
+      if (!act || state.recordingHotkey) return;
       if (act === "music_toggle") {
         if (isWpGuestReadOnly()) return showWpToast("Modo Solo escuchar activo.");
         if (state.playingMusic) {
@@ -3807,6 +3878,43 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
         stepMusic(1);
       } else if (act === "music_prev") {
         stepMusic(-1);
+      } else if (act === "vol_up" || act === "vol_down") {
+        const delta = act === "vol_up" ? 5 : -5;
+        const hasVideoPlaying = Boolean(state.playingVideo && !state.paused);
+        const hasMusicPlaying = Boolean(state.musicActive && !state.musicPaused);
+        let targetDeck = "music";
+        if (hasVideoPlaying && !hasMusicPlaying) targetDeck = "video";
+        else if (hasMusicPlaying && !hasVideoPlaying) targetDeck = "music";
+        else if (state.playerOpen && state.playerKind !== "music" && state.playingVideo) targetDeck = "video";
+        else if (state.musicActive && state.playingMusic) targetDeck = "music";
+        else if (state.playingVideo) targetDeck = "video";
+
+        if (targetDeck === "video") {
+          const cur = state.muted ? 0 : Number(state.volume ?? 75);
+          const next = Math.max(0, Math.min(100, cur + delta));
+          state.volume = next;
+          state.muted = next === 0;
+          scheduleSaveState();
+          syncVideoElementState();
+          showVideoHud(next === 0 ? "🔇 Silenciado" : `🔊 ${next}%`);
+        } else {
+          const cur = state.musicMuted ? 0 : Number(state.musicVolume ?? 75);
+          const next = Math.max(0, Math.min(100, cur + delta));
+          state.musicVolume = next;
+          state.musicMuted = next === 0;
+          scheduleSaveState();
+          syncMusicElementState({ skipWpSync: true });
+          const mHud = document.getElementById("music-vol-hud");
+          if (mHud) {
+            mHud.textContent = next === 0 ? "🔇 Silenciado" : `🔊 ${next}%`;
+            mHud.classList.add("show");
+            clearTimeout(volHudTimer);
+            volHudTimer = setTimeout(() => {
+              const h = document.getElementById("music-vol-hud");
+              if (h) h.classList.remove("show");
+            }, 900);
+          }
+        }
       }
     });
 
@@ -4084,13 +4192,15 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       state.ytmPlaylistView = null;
       state.ytmArtistView = null;
       state.pages[state.platform] = 0;
+      if (state.platform === "ytmusic") {
+        if (state.subtab === "Mi música") ensureYtmLibrary(false, true);
+        else if (state.subtab === "Historial") ensureYtmHistory(false, true);
+      }
       renderAll(true);
       if (state.platform === "youtube" && state.subtab === "Favoritos") {
         ensureYoutubeFavs(false);
       } else if (state.platform === "ytmusic") {
-        if (state.subtab === "Mi música") ensureYtmLibrary(false);
-        else if (state.subtab === "Historial") ensureYtmHistory(false);
-        else ensureYtmHome(false);
+        if (state.subtab !== "Mi música" && state.subtab !== "Historial") ensureYtmHome(false);
       } else if (state.platform === "twitch" || state.platform === "kick") {
         ensureLiveFeed(false);
       }
@@ -4805,7 +4915,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       if (act === "toggle-music-mute") {
         state.musicMuted = !state.musicMuted;
         scheduleSaveState();
-        syncMusicElementState();
+        syncMusicElementState({ skipWpSync: true });
         return;
       }
       if (act === "toggle-video-play" || act === "toggle-play") {
@@ -4964,7 +5074,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       state.musicMuted = false;
       state.musicVolume = Math.max(0, Math.min(100, state.musicVolume + dir * step));
       scheduleSaveState();
-      syncMusicElementState();
+      syncMusicElementState({ skipWpSync: true });
       const mHud = document.getElementById("music-vol-hud");
       if (mHud) {
         mHud.textContent = `${state.musicVolume === 0 ? "🔇" : "🔊"} ${state.musicVolume}%`;
@@ -4996,6 +5106,20 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
   document.addEventListener(
     "wheel",
     (e) => {
+      if (state.recordingHotkey) {
+        const wheelCombo = formatCapturedWheel(e);
+        if (wheelCombo) {
+          e.preventDefault();
+          e.stopPropagation();
+          const slot = state.recordingHotkey;
+          state.recordingHotkey = null;
+          state.globalHotkeys[slot] = wheelCombo;
+          scheduleSaveState();
+          applyGlobalHotkeysToBackend();
+          renderModal();
+        }
+        return;
+      }
       if (e.target.closest("#sp-mini-pip") && e.ctrlKey) {
         e.preventDefault();
         const delta = e.deltaY < 0 ? 44 : -44;
@@ -5085,7 +5209,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       state.musicMuted = false;
       state.musicVolume = Number(e.target.value);
       scheduleSaveState();
-      syncMusicElementState();
+      syncMusicElementState({ skipWpSync: true });
     }
     if (e.target.dataset.wpOverlay === "opacity") {
       state.watchparty.overlayOpacity = Number(e.target.value);
@@ -5358,6 +5482,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       e.preventDefault();
       const inMusicView = (state.playerOpen && state.playerKind === "music") || (!state.playerOpen && state.platform === "ytmusic" && state.musicActive);
       if (inMusicView && state.playingMusic) {
+        if (isWpGuestReadOnly()) return showWpToast("Modo Solo escuchar activo.");
         state.musicPaused = !state.musicPaused;
         syncMusicElementState();
         return;
@@ -5765,9 +5890,15 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     });
     const contentEl = document.getElementById("content-area");
     if (contentEl && typeof ResizeObserver !== "undefined") {
-      new ResizeObserver(() => syncAllOverlays(false)).observe(contentEl);
+      new ResizeObserver(() => {
+        syncAllOverlays(false);
+        syncShelfArrows();
+      }).observe(contentEl);
     }
-    window.addEventListener("resize", () => syncAllOverlays(false));
+    window.addEventListener("resize", () => {
+      syncAllOverlays(false);
+      syncShelfArrows();
+    });
   }
 
   window.addEventListener("beforeunload", () => {

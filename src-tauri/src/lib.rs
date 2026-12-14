@@ -473,28 +473,6 @@ fn spawn_wp_test_instance() -> Result<String, String> {
             test_st.watchparty_display_name = "Invitado Test".to_string();
         }
     }
-    let main_user = main_st.watchparty_username.trim().to_string();
-    let main_code = if !main_user.is_empty() {
-        main_user.to_ascii_uppercase()
-    } else {
-        main_st.watchparty_code.trim().to_ascii_uppercase()
-    };
-    if main_code.len() >= 3
-        && main_code != test_st.watchparty_code
-        && !test_st.watchparty_friends.iter().any(|f| f.code.eq_ignore_ascii_case(&main_code))
-    {
-        let main_name = if !main_user.is_empty() {
-            main_user
-        } else if !main_st.watchparty_display_name.trim().is_empty() {
-            main_st.watchparty_display_name.clone()
-        } else {
-            "Principal".to_string()
-        };
-        test_st.watchparty_friends.insert(0, core::storage::WatchPartyFriend {
-            code: main_code,
-            name: main_name,
-        });
-    }
 
     let final_code = test_st.watchparty_code.clone();
     core::storage::save_state_to_path(&test_state_path, test_st)?;
@@ -2032,6 +2010,10 @@ pub fn run() {
             social::watchparty::wp_logout,
             social::watchparty::wp_check_username,
             social::watchparty::wp_relay_health,
+            social::watchparty::wp_send_friend_request,
+            social::watchparty::wp_respond_friend_request,
+            social::watchparty::wp_cancel_friend_request,
+            social::watchparty::wp_remove_friend,
             core::hotkeys::update_global_hotkeys
         ])
         .run(tauri::generate_context!())

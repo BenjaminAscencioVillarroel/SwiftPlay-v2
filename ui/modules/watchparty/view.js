@@ -52,6 +52,8 @@ export function renderMusicWatchPartyPanel(state, compact = false) {
   const isHost = inParty && myCode && wp.partyHostCode === myCode;
   const readOnly = inParty && !isHost && !wp.partyAllowGuestControl;
   const members = Array.isArray(wp.partyMembers) ? wp.partyMembers : [];
+  const incomingRequests = Array.isArray(wp.incomingRequests) ? wp.incomingRequests : [];
+  const outgoingRequests = Array.isArray(wp.outgoingRequests) ? wp.outgoingRequests : [];
   const authMode = wp.authMode === "login" ? "login" : "register";
   const draft = wp.authDraft || {};
 
@@ -206,10 +208,48 @@ export function renderMusicWatchPartyPanel(state, compact = false) {
           </div>
         ` : ""}
 
+        ${incomingRequests.length ? `
+          <div class="wp-req-box">
+            <div class="wp-req-title">Solicitudes recibidas (${incomingRequests.length})</div>
+            ${incomingRequests
+              .map((r) => `
+                <div class="wp-req-row">
+                  <div class="wp-friend-ava">${esc(initial(r.name || r.code))}</div>
+                  <div style="min-width:0;flex:1">
+                    <div style="font-size:12.5px;font-weight:700;color:var(--text)">@${esc(r.name || r.code)}</div>
+                    <div style="font-size:11px;color:var(--muted)">quiere agregarte en WatchParty</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                    <button class="subtab-pill active" type="button" data-wp-req-accept="${esc(r.code)}" ${wp.connected ? "" : "disabled"}>Aceptar</button>
+                    <button class="subtab-pill" type="button" data-wp-req-reject="${esc(r.code)}" ${wp.connected ? "" : "disabled"}>Rechazar</button>
+                  </div>
+                </div>
+              `)
+              .join("")}
+          </div>
+        ` : ""}
+
         <form class="wp-add-row" data-wp-add-form="1">
-          <input class="wp-add-input" id="wp-add-code" placeholder="Agregar amigo por usuario (ej: Pablo)" autocomplete="off" />
-          <button class="subtab-pill active" type="submit">+ Agregar</button>
+          <input class="wp-add-input" id="wp-add-code" placeholder="Enviar solicitud por usuario (ej: Pablo)" autocomplete="off" />
+          <button class="subtab-pill active" type="submit" ${wp.addBusy ? "disabled" : ""}>${wp.addBusy ? "Enviando..." : "Enviar solicitud"}</button>
         </form>
+        ${wp.addError ? `<div class="wp-err-line">${esc(wp.addError)}</div>` : ""}
+
+        ${outgoingRequests.length ? `
+          <div class="wp-req-out-box">
+            <div class="wp-req-title">Solicitudes pendientes (${outgoingRequests.length})</div>
+            ${outgoingRequests
+              .map((r) => `
+                <div class="wp-req-row is-out">
+                  <div style="min-width:0;flex:1;font-size:12px;color:var(--muted)">
+                    <strong style="color:var(--text)">@${esc(r.name || r.code)}</strong> · Esperando confirmación
+                  </div>
+                  <button class="subtab-pill" type="button" data-wp-req-cancel="${esc(r.code)}" ${wp.connected ? "" : "disabled"}>Cancelar</button>
+                </div>
+              `)
+              .join("")}
+          </div>
+        ` : ""}
 
         <div class="wp-friends-list">
           ${mergedFriends.length
@@ -236,12 +276,12 @@ export function renderMusicWatchPartyPanel(state, compact = false) {
                       ${isJoined
                         ? `<button class="subtab-pill" type="button" data-wp-act="leave-party">Salir</button>`
                         : `<button class="subtab-pill ${online ? "active" : ""}" type="button" data-wp-join="${esc(f.code)}" ${online && wp.connected ? "" : "disabled"} title="${online ? (f.allowGuestControl ? "Unirse con control compartido" : "Unirse en modo Solo escuchar") : "Tu amigo debe estar conectado"}">${f.allowGuestControl ? "Unirse" : "Solo escuchar"}</button>`}
-                      <button class="dc-icon-btn" type="button" data-wp-remove="${esc(f.code)}" title="Quitar amigo">×</button>
+                      <button class="dc-icon-btn" type="button" data-wp-remove="${esc(f.code)}" title="Eliminar amigo (mutuo)">×</button>
                     </div>
                   </div>`;
               })
               .join("")
-            : `<div class="web-empty">Agrega el nombre de usuario de un amigo para ver qué escucha en YT Music y unirte en 1 clic.</div>`}
+            : `<div class="web-empty">Envía una solicitud con el usuario de un amigo. Cuando la acepte, ambos quedarán agregados aquí.</div>`}
         </div>
       ` : ""}
     </div>`;

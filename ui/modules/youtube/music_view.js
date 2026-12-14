@@ -3,6 +3,7 @@ import { renderMusicWatchPartyPanel } from "../watchparty/view.js";
 
 export function renderMusic(state, animate) {
   const SP = window.SP;
+  const animateRows = animate && !state.ytmAnimateShelvesOnly;
   const renderTrackThumb = (t, iconSize = 18) => {
     const img = t && t.thumbUrl
       ? `<img class="music-art-img" src="${esc(t.thumbUrl)}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />`
@@ -24,7 +25,7 @@ export function renderMusic(state, animate) {
       ? `<span class="ytm-inline-artist" data-open-ytm-artist="${esc(t.artistId || "")}" data-ytm-artist-name="${esc(authorName)}" data-ytm-artist-vid="${esc(t.id)}" title="Ver perfil de ${esc(authorName)}">${esc(authorName)}</span>`
       : esc(authorName);
     return `
-      <div class="track-row ${playing ? "playing" : ""} ${cardAnimClass(animate)}" ${delayStyle(idx * 45, animate)} data-open-id="${esc(t.id)}" data-open-kind="music" data-open-from="${fromSrc}">
+      <div class="track-row ${playing ? "playing" : ""} ${cardAnimClass(animateRows)}" ${delayStyle(idx * 45, animateRows)} data-open-id="${esc(t.id)}" data-open-kind="music" data-open-from="${fromSrc}">
         <div class="track-art-sm" style="background:${esc(t.bg || "#1E222E")}">${renderTrackThumb(t, 18)}${playing ? eqOverlayHtml() : ""}</div>
         <div style="min-width:0">
           <div class="track-row-title">${esc(t.title)}</div>
@@ -51,20 +52,30 @@ export function renderMusic(state, animate) {
       </div>`;
   };
 
-  const renderShelfSection = (shelf, shelfIdx) => `
+  const renderShelfSection = (shelf, shelfIdx) => {
+    const items = Array.isArray(shelf.items) ? shelf.items : [];
+    const arrowsHtml = items.length > 1 ? `
+        <div class="shelf-arrows">
+          <button class="shelf-arrow is-disabled" data-shelf-scroll="${shelfIdx}" data-dir="-1" aria-label="Anterior" tabindex="-1">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <button class="shelf-arrow" data-shelf-scroll="${shelfIdx}" data-dir="1" aria-label="Siguiente">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        </div>` : "";
+    return `
     <section class="shelf-block">
       <div class="shelf-head">
-        <div>
-          <div class="shelf-title">${esc(shelf.title)}</div>
-          ${shelf.subtitle ? `<div style="font-size:11.5px;color:var(--muted);margin-top:2px">${esc(shelf.subtitle)}</div>` : ""}
-        </div>
-        <div class="shelf-arrows">
-          <button class="shelf-arrow" data-shelf-scroll="${shelfIdx}" data-dir="-1" aria-label="Anterior">‹</button>
-          <button class="shelf-arrow" data-shelf-scroll="${shelfIdx}" data-dir="1" aria-label="Siguiente">›</button>
+        <div class="shelf-head-main">
+          <div class="shelf-title-row">
+            <div class="shelf-title">${esc(shelf.title)}</div>
+            ${arrowsHtml}
+          </div>
+          ${shelf.subtitle ? `<div class="shelf-subtitle">${esc(shelf.subtitle)}</div>` : ""}
         </div>
       </div>
       <div class="shelf-row" id="shelf-row-${shelfIdx}">
-        ${(shelf.items || [])
+        ${items
           .map((item, colIdx) => {
             const delay = Math.min(480, colIdx * 45 + shelfIdx * 25);
             const isArtist = item.kind === "artist";
@@ -97,6 +108,7 @@ export function renderMusic(state, animate) {
           .join("")}
       </div>
     </section>`;
+  };
 
   if (state.ytmPlaylistView) {
     const pv = state.ytmPlaylistView;

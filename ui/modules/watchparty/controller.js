@@ -18,11 +18,27 @@ export function createWatchPartyController({
   showToast,
 }) {
   let wpApplyingRemoteSyncCount = 0;
-  let wpPendingStartPos = 0;
-  let wpPendingPaused = false;
+  let wpPendingAnchor = null; // { videoId, basePos, receivedAtMs, dur, paused }
   let wpPresenceTimer = null;
   let wpSeekSyncTimer = null;
   let wpStatusPollTimer = null;
+
+  function computeAnchorPos(anchor) {
+    if (!anchor) return 0;
+    let pos = Number(anchor.basePos || 0);
+    if (!anchor.paused) {
+      const elapsed = Math.max(0, (Date.now() - Number(anchor.receivedAtMs || Date.now())) / 1000);
+      pos += elapsed;
+    }
+    const dur = Number(anchor.dur || 0);
+    if (dur > 0) pos = Math.min(dur, pos);
+    return Math.max(0, pos);
+  }
+
+  function getPendingStartPos(videoId) {
+    if (!wpPendingAnchor || wpPendingAnchor.videoId !== String(videoId || "")) return 0;
+    return computeAnchorPos(wpPendingAnchor);
+  }
 
   function wpState() {
     return state.watchparty || (state.watchparty = {});
@@ -219,7 +235,17 @@ export function createWatchPartyController({
     const dur = aud && Number.isFinite(aud.duration) && aud.duration > 0
       ? Number(aud.duration)
       : Number(state.musicDurSec || t.durationSec || 0);
-    const queue = (Array.isArray(state.musicQueue) ? state.musicQueue : []).slice(0, 25);
+    const fullQueue = Array.isArray(state.musicQueue) ? state.musicQueue : [];
+    const rawIdx = fullQueue.findIndex((q) => q && q.id === t.id);
+    let queue;
+    if (rawIdx >= 0) {
+      const startIdx = fullQueue.length > 50
+        ? Math.max(0, Math.min(rawIdx - 5, fullQueue.length - 50))
+        : 0;
+      queue = fullQueue.slice(startIdx, startIdx + 50);
+    } else {
+      queue = [t, ...fullQueue.slice(0, 49)];
+    }
     const qIdx = Math.max(0, queue.findIndex((q) => q && q.id === t.id));
     return {
       video_id: String(t.id),
@@ -273,6 +299,10 @@ export function createWatchPartyController({
     if (wp.partyHostCode !== myCode && !wp.partyAllowGuestControl) return;
     const deck = buildMusicDeckPayload();
     if (!deck) return;
+    logInfo(
+      "WATCHPARTY",
+      `sync_push action=${action} host=${wp.partyHostCode} id=${deck.video_id} pos=${Number(deck.pos || 0).toFixed(1)} paused=${Boolean(deck.paused)} qLen=${Array.isArray(deck.queue) ? deck.queue.length : 0}`
+    );
     tauriInvoke("wp_party_sync", {
       hostCode: wp.partyHostCode,
       action,
@@ -468,6 +498,11 @@ export function createWatchPartyController({
     wp.partyMembers = [];
     wp.partyRev = 0;
     wp.friendsLive = [];
+    wp.incomingRequests = [];
+    wp.outgoingRequests = [];
+    wp.addBusy = false;
+    wp.addError = "";
+    wpPendingAnchor = null;
     scheduleSaveState(true);
     renderBottomBar();
     refreshVisibleUi();
@@ -516,19 +551,28 @@ export function createWatchPartyController({
   }
 
   function applyPendingAudioStart(aud) {
-    if (!aud) return false;
-    if (wpPendingStartPos > 1.2) {
-      try { aud.currentTime = wpPendingStartPos; } catch (_) {}
-      state.musicCurTime = wpPendingStartPos;
-      wpPendingStartPos = 0;
+    if (!aud || !wpPendingAnchor) return false;
+    const curId = state.playingMusic && state.playingMusic.id;
+    if (curId && curId !== wpPendingAnchor.videoId) {
+      wpPendingAnchor = null;
+      return false;
+    }
+    const anchor = wpPendingAnchor;
+    const targetPos = computeAnchorPos(anchor);
+    if (targetPos > 1.0 && Math.abs(Number(aud.currentTime || 0) - targetPos) > 1.2) {
+      try { aud.currentTime = targetPos; } catch (_) {}
+      state.musicCurTime = targetPos;
       updateMusicProgressDom();
     }
-    if (wpPendingPaused) {
-      wpPendingPaused = false;
+    if (anchor.paused) {
+      wpPendingAnchor = null;
       state.musicPaused = true;
       try { aud.pause(); } catch (_) {}
       syncMusicElementState({ fromWpSync: true });
       return true;
+    }
+    if (aud.readyState >= 2) {
+      wpPendingAnchor = null;
     }
     return false;
   }
@@ -544,8 +588,12 @@ export function createWatchPartyController({
     if (incomingHost && wp.partyHostCode && incomingHost !== wp.partyHostCode) {
       wp.partyRev = 0;
     }
-    if (!isJoin && rev > 0 && rev <= (wp.partyRev || 0)) return;
+    if (!isJoin && rev > 0 && rev <= (wp.partyRev || 0)) {
+      logWarn("WATCHPARTY", `sync_drop_stale rev=${rev} curRev=${wp.partyRev} action=${payload.action || ""}`);
+      return;
+    }
     if (rev > 0) wp.partyRev = rev;
+    clearTimeout(wpPresenceTimer);
 
     wp.partyHostCode = incomingHost || wp.partyHostCode || "";
     wp.partyHostName = payload.host_name || wp.partyHostName || wp.partyHostCode;
@@ -555,14 +603,14 @@ export function createWatchPartyController({
     }
 
     if (!isJoin && payload.updated_by && String(payload.updated_by).toUpperCase() === myCode) {
-      if (isPanelVisible()) rerenderPanelSafe();
+      if (isPanelVisible() || (state.playerOpen && state.playerKind === "music")) rerenderPanelSafe();
       return;
     }
 
     const st = payload.state;
     if (!st || !st.video_id) {
       renderBottomBar();
-      if (isPanelVisible()) rerenderPanelSafe();
+      if (isPanelVisible() || (state.playerOpen && state.playerKind === "music")) rerenderPanelSafe();
       return;
     }
 
@@ -576,6 +624,7 @@ export function createWatchPartyController({
       }, delayMs);
     };
     try {
+      let queueChanged = false;
       if (Array.isArray(st.queue) && st.queue.length) {
         const mappedQueue = st.queue
           .filter((q) => q && q.video_id)
@@ -591,7 +640,21 @@ export function createWatchPartyController({
             bg: "#1E222E",
           }));
         if (mappedQueue.length) {
-          state.musicQueue = mappedQueue;
+          const curTrackId = state.playingMusic && state.playingMusic.id;
+          const keepExistingQueue =
+            payload.action === "presence" &&
+            st.video_id === curTrackId &&
+            mappedQueue.length <= 1 &&
+            Array.isArray(state.musicQueue) &&
+            state.musicQueue.length > 1;
+          if (!keepExistingQueue) {
+            const prevQueueIds = (Array.isArray(state.musicQueue) ? state.musicQueue : []).map((x) => x && x.id).join(",");
+            const nextQueueIds = mappedQueue.map((x) => x.id).join(",");
+            if (prevQueueIds !== nextQueueIds) {
+              state.musicQueue = mappedQueue;
+              queueChanged = true;
+            }
+          }
         }
       }
 
@@ -602,6 +665,11 @@ export function createWatchPartyController({
       const dur = Number(st.duration_sec || 0);
       let expectedPos = Math.max(0, Number(st.pos || 0) + elapsed);
       if (dur > 0) expectedPos = Math.min(dur, expectedPos);
+
+      logInfo(
+        "WATCHPARTY",
+        `sync_apply rev=${rev} action=${payload.action || ""} host=${wp.partyHostCode} id=${st.video_id} expectedPos=${expectedPos.toFixed(1)} paused=${Boolean(st.paused)} qLen=${Array.isArray(st.queue) ? st.queue.length : 0}`
+      );
 
       const curId = state.playingMusic && state.playingMusic.id;
       if (curId !== st.video_id || !state.musicActive) {
@@ -616,8 +684,13 @@ export function createWatchPartyController({
           thumbUrl: String(st.thumb_url || ""),
           bg: "#1E222E",
         };
-        wpPendingStartPos = expectedPos;
-        wpPendingPaused = Boolean(st.paused);
+        wpPendingAnchor = {
+          videoId: String(st.video_id),
+          basePos: expectedPos,
+          receivedAtMs: Date.now(),
+          dur,
+          paused: Boolean(st.paused),
+        };
         const p = resolveAndPlayMusic(targetTrack, {
           fromQueue: true,
           preserveView: true,
@@ -631,6 +704,7 @@ export function createWatchPartyController({
           releaseSync(450);
         }
       } else {
+        wpPendingAnchor = null;
         const prevPaused = state.musicPaused;
         state.musicPaused = Boolean(st.paused);
         syncMusicElementState({ fromWpSync: true });
@@ -640,6 +714,10 @@ export function createWatchPartyController({
           const curT = Number(aud.currentTime || 0);
           const tol = payload.action === "seek" ? 1.0 : 2.8;
           if (Math.abs(curT - expectedPos) > tol) {
+            logInfo(
+              "WATCHPARTY",
+              `sync_drift_seek cur=${curT.toFixed(1)} expected=${expectedPos.toFixed(1)} diff=${(curT - expectedPos).toFixed(1)}`
+            );
             try { aud.currentTime = expectedPos; } catch (_) {}
             state.musicCurTime = expectedPos;
             updateMusicProgressDom();
@@ -648,7 +726,9 @@ export function createWatchPartyController({
         if (prevPaused !== state.musicPaused) {
           renderBottomBar();
         }
-        if (isPanelVisible()) rerenderPanelSafe();
+        if (isPanelVisible() || (queueChanged && state.playerOpen && state.playerKind === "music")) {
+          rerenderPanelSafe();
+        }
         releaseSync(250);
       }
     } catch (_) {
@@ -686,6 +766,11 @@ export function createWatchPartyController({
       wp.partyHostName = "";
       wp.partyMembers = [];
       wp.partyRev = 0;
+      wp.incomingRequests = [];
+      wp.outgoingRequests = [];
+      wp.addBusy = false;
+      wp.addError = "";
+      wpPendingAnchor = null;
       scheduleSaveState(true);
       renderBottomBar();
       refreshVisibleUi();
@@ -696,15 +781,59 @@ export function createWatchPartyController({
       if (!p || !Array.isArray(p.friends)) return;
       const wp = wpState();
       wp.friendsLive = p.friends;
-      let changedNames = false;
-      p.friends.forEach((lf) => {
-        const local = (wp.friends || []).find((x) => x.code === lf.code);
-        if (local && lf.name && lf.name !== local.name && lf.name !== lf.code) {
-          local.name = lf.name;
-          changedNames = true;
+      if (isAuthenticated()) {
+        const own = getEffectiveCode();
+        wp.friends = p.friends
+          .filter((lf) => lf && lf.code && String(lf.code).trim().toUpperCase() !== own)
+          .map((lf) => {
+            const code = String(lf.code).trim().toUpperCase();
+            return {
+              code,
+              name: String(lf.name || code).trim() || code,
+            };
+          });
+        scheduleSaveState();
+      } else {
+        let changedNames = false;
+        p.friends.forEach((lf) => {
+          const local = (wp.friends || []).find((x) => x.code === lf.code);
+          if (local && lf.name && lf.name !== local.name && lf.name !== lf.code) {
+            local.name = lf.name;
+            changedNames = true;
+          }
+        });
+        if (changedNames) scheduleSaveState();
+      }
+      if (isPanelVisible()) rerenderPanelSafe();
+    });
+
+    evApi.listen("wp-friend-requests", (ev) => {
+      const p = ev && ev.payload;
+      if (!p) return;
+      const wp = wpState();
+      wp.incomingRequests = Array.isArray(p.incoming) ? p.incoming : [];
+      wp.outgoingRequests = Array.isArray(p.outgoing) ? p.outgoing : [];
+      if (isPanelVisible()) rerenderPanelSafe();
+    });
+
+    evApi.listen("wp-friend-request-result", (ev) => {
+      const p = ev && ev.payload;
+      if (!p) return;
+      const wp = wpState();
+      wp.addBusy = false;
+      if (!p.ok) {
+        wp.addError = String(p.error || "No se pudo enviar la solicitud.");
+        showWpToast(wp.addError);
+        logWarn("WATCHPARTY", `friend_req_err code=${p.code || ""} err=${wp.addError}`);
+      } else {
+        wp.addError = "";
+        if (p.status === "sent" || p.status === "accepted") {
+          const inp = document.getElementById("wp-add-code");
+          if (inp) inp.value = "";
         }
-      });
-      if (changedNames) scheduleSaveState();
+        if (p.message) showWpToast(String(p.message));
+        logInfo("WATCHPARTY", `friend_req_ok status=${p.status || ""} code=${p.code || ""}`);
+      }
       if (isPanelVisible()) rerenderPanelSafe();
     });
 
@@ -750,7 +879,7 @@ export function createWatchPartyController({
           wp.partyRev = 0;
         }
         if (prevRo !== isGuestReadOnly()) renderBottomBar();
-        if (isPanelVisible()) rerenderPanelSafe();
+        if (isPanelVisible() || (state.playerOpen && state.playerKind === "music")) rerenderPanelSafe();
         return;
       }
       if (wp.partyHostCode && hostCode === wp.partyHostCode) {
@@ -758,7 +887,7 @@ export function createWatchPartyController({
         wp.partyAllowGuestControl = p.allow_guest_control !== false;
         wp.partyMembers = members;
         if (prevRo !== isGuestReadOnly()) renderBottomBar();
-        if (isPanelVisible()) rerenderPanelSafe();
+        if (isPanelVisible() || (state.playerOpen && state.playerKind === "music")) rerenderPanelSafe();
       }
     });
 
@@ -802,14 +931,46 @@ export function createWatchPartyController({
   function handleClick(e) {
     const wp = wpState();
 
+    const wpReqAccept = e.target.closest("[data-wp-req-accept]");
+    if (wpReqAccept) {
+      const from = String(wpReqAccept.dataset.wpReqAccept || "").trim().toUpperCase();
+      if (!from || !wp.connected) return true;
+      logInfo("WATCHPARTY", `friend_req_respond from=${from} accept=true`);
+      tauriInvoke("wp_respond_friend_request", { from, accept: true }).catch((err) => showWpToast(String(err)));
+      return true;
+    }
+
+    const wpReqReject = e.target.closest("[data-wp-req-reject]");
+    if (wpReqReject) {
+      const from = String(wpReqReject.dataset.wpReqReject || "").trim().toUpperCase();
+      if (!from || !wp.connected) return true;
+      logInfo("WATCHPARTY", `friend_req_respond from=${from} accept=false`);
+      tauriInvoke("wp_respond_friend_request", { from, accept: false }).catch((err) => showWpToast(String(err)));
+      return true;
+    }
+
+    const wpReqCancel = e.target.closest("[data-wp-req-cancel]");
+    if (wpReqCancel) {
+      const to = String(wpReqCancel.dataset.wpReqCancel || "").trim().toUpperCase();
+      if (!to || !wp.connected) return true;
+      tauriInvoke("wp_cancel_friend_request", { to }).catch((err) => showWpToast(String(err)));
+      return true;
+    }
+
     const wpRem = e.target.closest("[data-wp-remove]");
     if (wpRem) {
       e.stopPropagation();
       const code = String(wpRem.dataset.wpRemove || "").trim().toUpperCase();
+      logInfo("WATCHPARTY", `friend_remove code=${code}`);
       wp.friends = (wp.friends || []).filter((f) => f.code !== code);
+      wp.friendsLive = (wp.friendsLive || []).filter((f) => f.code !== code);
       scheduleSaveState(true);
       if (wp.connected) {
-        tauriInvoke("wp_set_friends", { friends: wp.friends.map((f) => f.code) }).catch(() => {});
+        if (isAuthenticated()) {
+          tauriInvoke("wp_remove_friend", { code }).catch(() => {});
+        } else {
+          tauriInvoke("wp_set_friends", { friends: wp.friends.map((f) => f.code) }).catch(() => {});
+        }
       }
       renderContent(false);
       return true;
@@ -956,28 +1117,40 @@ export function createWatchPartyController({
 
     if (e.target.dataset.wpAddForm) {
       e.preventDefault();
+      if (wp.addBusy) return true;
       const inp = document.getElementById("wp-add-code");
       const cleanName = ((inp && inp.value) || "").trim().replace(/^@+/, "");
       const code = cleanName.toUpperCase();
       const own = getEffectiveCode();
       if (!VALID_USERNAME_RE.test(cleanName) || code === own) {
-        showWpToast("Usuario inválido (3 a 20 caracteres, letras/números/_/-, distinto al tuyo).");
+        wp.addError = "Usuario inválido (3 a 20 caracteres, letras/números/_/-, distinto al tuyo).";
+        showWpToast(wp.addError);
+        renderContent(false);
         return true;
       }
-      if (!Array.isArray(wp.friends)) wp.friends = [];
-      if (!wp.friends.some((f) => f.code === code)) {
-        wp.friends.push({
-          code,
-          name: cleanName,
-        });
-        scheduleSaveState(true);
-        if (wp.connected) {
-          tauriInvoke("wp_set_friends", { friends: wp.friends.map((f) => f.code) }).catch(() => {});
-          tauriInvoke("wp_lookup_code", { code }).catch(() => {});
-        }
+      if (!wp.connected) {
+        wp.addError = "Conéctate primero para enviar una solicitud.";
+        showWpToast(wp.addError);
+        renderContent(false);
+        return true;
       }
-      if (inp) inp.value = "";
+      wp.addBusy = true;
+      wp.addError = "";
+      logInfo("WATCHPARTY", `friend_req_send to=${cleanName}`);
       renderContent(false);
+      tauriInvoke("wp_send_friend_request", { to: cleanName })
+        .then((sent) => {
+          if (!sent) {
+            wp.addBusy = false;
+            wp.addError = "No se pudo enviar la solicitud al servidor.";
+            renderContent(false);
+          }
+        })
+        .catch((err) => {
+          wp.addBusy = false;
+          wp.addError = String(err || "No se pudo enviar la solicitud.");
+          renderContent(false);
+        });
       return true;
     }
 
@@ -1027,6 +1200,7 @@ export function createWatchPartyController({
     pushPresence,
     pushPartyAction,
     scheduleSeekSync,
+    getPendingStartPos,
     applyPendingAudioStart,
     applyRemotePartyState,
     connect,
