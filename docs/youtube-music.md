@@ -53,6 +53,10 @@ Documentación técnica de la navegación, colas, letras y reproducción de audi
 ## 3.1 Detalles de UI, flechas y animaciones
 
 * **Portada expandida (`player_view.js` / `decks.css`):** la esquina superior izquierda muestra solo una flecha flotante de regreso (sin doble header); el fondo usa la carátula con `blur(18px)`; y la esquina superior derecha alinea la pill `128 kbps · Radio infinita` con la tarjeta flotante **`En sala (N)`** (`.music-wp-room-list`) exactamente al mismo ancho (`align-items: stretch; width: 100%;`).
+* **Gestión interactiva de cola (`player_view.js` / `app.js` / `music_view.js`):**
+  * `initMusicQueueDrag()` en `ui/app.js` permite arrastrar cualquier fila de `#music-queue-scroll` mediante Pointer Events (`.queue-drag-handle`), con vista fantasma, auto-scroll y sincronización inmediata hacia WatchParty (`pushWpPartyAction("queue")`); `stepMusic(1)` y `ended` siguen el nuevo orden de `state.musicQueue`.
+  * `enqueueMusicNext(trackId)` (`[data-queue-next]`) en tarjetas y filas de búsqueda/librería/historial/playlist inserta la pista justo después de la canción activa (o inicia reproducción sin perder la vista si no había música sonando).
+  * El botón **Bucle** (`state.musicRepeatOne` vía acción `toggle-music-repeat`, disponible en el reproductor y en `#bar-slim`) repite indefinidamente la pista actual al finalizar (`ended`), reiniciando el progreso y sincronizando con WatchParty.
 * **Flechas contextuales en shelves (`music_view.js` / `app.js` / `feeds.css`):** las flechas SVG se renderizan junto al título (`.shelf-title-row`) solo si hay más de 1 elemento, y `syncShelfArrows()`/`syncShelfBlockArrows()` activan `.can-scroll` únicamente cuando `scrollWidth - clientWidth > 6`.
 * **Carga limpia de `Mi música` e `Historial`:** al entrar por subpestaña, `ensureYtmLibrary(false, true)` / `ensureYtmHistory(false, true)` marcan `loading = true` antes de `renderAll(true)` (`skipInitialRender`), y al llegar las shelves nuevas se activa una única vez `state.ytmAnimateShelvesOnly = true` para animar solo los estantes nuevos sin reanimar ni parpadear las filas locales ya visibles.
 

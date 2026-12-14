@@ -250,15 +250,17 @@
   display: flex; align-items: center; justify-content: center; font-size: 14px;
 }
 .tile-more-btn:hover { background: var(--surface2); color: var(--text); }
+.music-tile-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 
 .list-rows { display: flex; flex-direction: column; gap: 6px; }
 .track-row {
   position: relative;
-  display: grid; grid-template-columns: 44px 1fr 120px 60px 36px;
+  display: grid; grid-template-columns: 44px 1fr 120px 60px auto;
   align-items: center; gap: 12px; padding: 8px 12px 8px 14px; border-radius: 10px;
   background: var(--surface1); border: 1px solid var(--border); cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease;
 }
+.track-row-actions { display: flex; align-items: center; gap: 4px; justify-self: end; }
 .track-row:hover { background: var(--surface2); border-color: var(--accent); }
 .track-row.playing {
   background: color-mix(in srgb, #FF2E54 13%, var(--surface1));

@@ -75,3 +75,4 @@ Guía técnica por módulo para que cualquier desarrollador o asistente de IA ub
 * [Discord, Gemini & OverlayManager](discord-gemini.md)
 * [Tickets, Ajustes y Estilos CSS](tickets-settings.md)
 * [WatchParty (Escuchar juntos)](watchparty.md)
+* [Posibles mejoras (solo ideas, no implementar sin orden)](posibles-mejoras.md)

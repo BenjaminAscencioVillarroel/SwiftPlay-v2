@@ -97,7 +97,7 @@ export function renderPlayerView(state, animate) {
         ? "Generando radio infinita..."
         : `Reproduciendo desde YouTube Music · ${queue.length} canciones`;
       rightBodyHtml = `
-        <div class="music-queue-scroll">
+        <div class="music-queue-scroll" id="music-queue-scroll">
           ${queue.length
             ? queue
               .map((item, idx) => {
@@ -110,8 +110,12 @@ export function renderPlayerView(state, animate) {
                   ? `<span class="eq-overlay ${state.musicPaused ? "paused" : ""}" aria-hidden="true"><span class="eq-bars"><i></i><i></i><i></i><i></i></span></span>`
                   : "";
                 const qCanArtist = item.author && item.author.toLowerCase() !== "youtube music";
+                const dragHandle = !wpReadOnly
+                  ? `<span class="queue-drag-handle" title="Arrastrar para reordenar" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="2.5" r="1"/><circle cx="8.5" cy="2.5" r="1"/><circle cx="3.5" cy="6" r="1"/><circle cx="8.5" cy="6" r="1"/><circle cx="3.5" cy="9.5" r="1"/><circle cx="8.5" cy="9.5" r="1"/></svg></span>`
+                  : "";
                 return `
-                  <div class="queue-row ${active ? "playing" : ""} ${wpReadOnly ? "wp-locked" : ""} ${cardAnimClass(queueAnim)}" ${delayStyle(Math.min(540, idx * 45), queueAnim)} ${wpReadOnly ? `title="Modo Solo escuchar activo"` : `data-open-id="${esc(item.id)}" data-open-kind="music" data-open-from="queue"`}>
+                  <div class="queue-row ${active ? "playing" : ""} ${wpReadOnly ? "wp-locked" : ""} ${cardAnimClass(queueAnim)}" ${delayStyle(Math.min(540, idx * 45), queueAnim)} data-queue-idx="${idx}" data-queue-id="${esc(item.id)}" ${wpReadOnly ? `title="Modo Solo escuchar activo"` : `data-open-id="${esc(item.id)}" data-open-kind="music" data-open-from="queue"`}>
+                    ${dragHandle}
                     <div class="track-art-sm" style="width:36px;height:36px;background:${esc(item.bg || "#1E222E")}">${qImg}${SP.platformIconSvg("ytmusic", "rgba(255,255,255,0.45)", 16)}${eqHtml}</div>
                     <div style="min-width:0">
                       <div class="track-row-title">${esc(item.title)}</div>
@@ -180,6 +184,10 @@ export function renderPlayerView(state, animate) {
                 <button class="subtab-pill" data-action="prev-music" title="${wpReadOnly ? "Solo escuchar" : "Anterior"}" ${wpReadOnly ? "disabled" : ""}>⏮</button>
                 <button class="subtab-pill active" data-action="toggle-music-play" title="${wpReadOnly ? "Solo escuchar" : "Pausar / Reanudar"}" ${wpReadOnly ? "disabled" : ""}>${state.musicPaused ? "▶ Reanudar" : "⏸ Pausar"}</button>
                 <button class="subtab-pill" data-action="next-music" title="${wpReadOnly ? "Solo escuchar" : "Siguiente"}" ${wpReadOnly ? "disabled" : ""}>⏭</button>
+                <button class="subtab-pill ${state.musicRepeatOne ? "active" : ""}" data-action="toggle-music-repeat" title="${wpReadOnly ? "Solo escuchar" : (state.musicRepeatOne ? "Desactivar bucle" : "Repetir esta canción en bucle")}" aria-pressed="${state.musicRepeatOne ? "true" : "false"}" style="display:inline-flex;align-items:center;gap:5px" ${wpReadOnly ? "disabled" : ""}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                  <span>Bucle</span>
+                </button>
                 <button class="subtab-pill ${saved ? "active" : ""}" data-save-music="${esc(track.id)}">${saved ? "♥ En Mi música" : "♡ Mi música"}</button>
                 ${canArtist ? `<button class="subtab-pill" data-open-ytm-artist="${esc(track.artistId || "")}" data-ytm-artist-name="${esc(track.author)}" data-ytm-artist-vid="${esc(track.id)}" title="Ver todas las canciones de ${esc(track.author)}">👤 Artista</button>` : ""}
                 <button class="subtab-pill ${rightTab === "lyrics" ? "active" : ""}" data-action="toggle-ytm-lyrics" title="Mostrar u ocultar letra de la canción">🎤 Letras</button>

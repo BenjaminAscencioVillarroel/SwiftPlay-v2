@@ -33,7 +33,12 @@ export function renderMusic(state, animate) {
         </div>
         <div class="track-row-sub">${playing ? (state.musicPaused ? "En pausa" : "Reproduciendo") : "Canción"}</div>
         <div class="track-row-sub" style="text-align:right">${esc(t.dur || "—")}</div>
-        <button class="card-fav-btn ${saved ? "fav" : ""}" data-save-music="${esc(t.id)}" title="${saved ? "Quitar de Mi música" : "Guardar en Mi música"}">${saved ? "♥" : "♡"}</button>
+        <div class="track-row-actions">
+          <button class="card-fav-btn" data-queue-next="${esc(t.id)}" title="Reproducir a continuación" aria-label="Reproducir a continuación">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h12"/><path d="M3 12h10"/><path d="M3 18h7"/><path d="M16 15v6"/><path d="M13 18h6"/></svg>
+          </button>
+          <button class="card-fav-btn ${saved ? "fav" : ""}" data-save-music="${esc(t.id)}" title="${saved ? "Quitar de Mi música" : "Guardar en Mi música"}">${saved ? "♥" : "♡"}</button>
+        </div>
       </div>`;
   };
 
@@ -101,7 +106,12 @@ export function renderMusic(state, animate) {
                     <div class="music-title">${esc(item.title)}</div>
                     <div class="music-artist">${esc(subMeta || "YouTube Music")}</div>
                   </div>
-                  ${!isPl && !isArtist ? `<button class="tile-more-btn" data-save-music="${esc(item.id)}" title="${saved ? "Quitar de Mi música" : "Guardar en Mi música"}">${saved ? "♥" : "♡"}</button>` : ""}
+                  ${!isPl && !isArtist ? `<div class="music-tile-actions">
+                    <button class="tile-more-btn" data-queue-next="${esc(item.id)}" title="Reproducir a continuación" aria-label="Reproducir a continuación">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h12"/><path d="M3 12h10"/><path d="M3 18h7"/><path d="M16 15v6"/><path d="M13 18h6"/></svg>
+                    </button>
+                    <button class="tile-more-btn" data-save-music="${esc(item.id)}" title="${saved ? "Quitar de Mi música" : "Guardar en Mi música"}">${saved ? "♥" : "♡"}</button>
+                  </div>` : ""}
                 </div>
               </div>`;
           })

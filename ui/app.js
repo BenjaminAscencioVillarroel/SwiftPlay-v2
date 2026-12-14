@@ -151,6 +151,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     musicSavedItems: [],
     historyMusic: [],
     musicQueue: [],
+    musicRepeatOne: false,
     ytmHome: { loading: false, error: "", shelves: [], reqSeq: 0 },
     ytmSearch: { query: "", loading: false, error: "", tracks: [], collections: [], artists: [], reqSeq: 0 },
     ytmLibrary: { loading: false, error: "", shelves: [], tracks: [], reqSeq: 0 },
@@ -713,6 +714,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
   }
 
   let wpPrefetchedTrackId = "";
+  let suppressQueueClickUntil = 0;
 
   const wpCtrl = createWatchPartyController({
     state,
@@ -903,6 +905,19 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
         syncMusicElementState({ fromWpSync: true });
         return;
       }
+      if (state.musicRepeatOne && state.playingMusic) {
+        state.musicCurTime = 0;
+        state.musicProgress = 0;
+        state.musicPaused = false;
+        aud.currentTime = 0;
+        aud.play().catch(() => {});
+        updateMusicProgressDom();
+        if (state.playerOpen && state.playerKind === "music" && state.ytmRightTab === "lyrics") {
+          syncActiveLyricDom(true);
+        }
+        pushWpPartyAction("seek");
+        return;
+      }
       stepMusic(1);
     });
 
@@ -1009,6 +1024,41 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     pushAll(state.musicSavedItems);
     pushAll(state.historyMusic);
     return out;
+  }
+
+  function enqueueMusicNext(trackId) {
+    if (!trackId) return;
+    if (isWpGuestReadOnly()) return showWpToast("Modo Solo escuchar activo.");
+    const track = collectAllKnownMusicTracks().find((x) => x && x.id === trackId);
+    if (!track) return;
+    if (state.playingMusic && state.playingMusic.id) {
+      if (state.playingMusic.id === track.id) {
+        return showWpToast("Esa canción ya está sonando ahora.");
+      }
+      const nextQueue = Array.isArray(state.musicQueue) ? state.musicQueue.filter((x) => x && x.id) : [];
+      if (!nextQueue.some((x) => x.id === state.playingMusic.id)) {
+        nextQueue.unshift(state.playingMusic);
+      }
+      const filtered = nextQueue.filter((x) => x.id !== track.id);
+      const curIdx = filtered.findIndex((x) => x.id === state.playingMusic.id);
+      const insertIdx = curIdx >= 0 ? curIdx + 1 : 0;
+      filtered.splice(insertIdx, 0, track);
+      state.musicQueue = filtered;
+      pushWpPartyAction("queue");
+      if (state.playerOpen && state.playerKind === "music") {
+        const sc = document.getElementById("music-queue-scroll");
+        const prevScrollTop = sc ? sc.scrollTop : 0;
+        renderContent(false);
+        requestAnimationFrame(() => {
+          const nextSc = document.getElementById("music-queue-scroll");
+          if (nextSc) nextSc.scrollTop = prevScrollTop;
+        });
+      }
+      showWpToast(`Sonará a continuación: ${track.title}`);
+      return;
+    }
+    openMedia(track.id, "music", { preserveView: true });
+    showWpToast(`Reproduciendo: ${track.title}`);
   }
 
   async function ensureYtmHome(force = false) {
@@ -3833,6 +3883,9 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
         <button class="subtab-pill" data-action="prev-music" title="${wpRo ? "Solo escuchar" : "Anterior"}" ${wpRo ? "disabled" : ""}>⏮</button>
         <button class="bar-play-btn" data-action="toggle-music-play" title="${wpRo ? "Solo escuchar" : "Pausar / Reanudar"}" ${wpRo ? "disabled" : ""}>${state.musicPaused ? "▶" : "⏸"}</button>
         <button class="subtab-pill" data-action="next-music" title="${wpRo ? "Solo escuchar" : "Siguiente"}" ${wpRo ? "disabled" : ""}>⏭</button>
+        <button class="subtab-pill ${state.musicRepeatOne ? "active" : ""}" data-action="toggle-music-repeat" title="${wpRo ? "Solo escuchar" : (state.musicRepeatOne ? "Desactivar bucle" : "Repetir esta canción en bucle")}" aria-label="Bucle" aria-pressed="${state.musicRepeatOne ? "true" : "false"}" style="display:inline-flex;align-items:center;justify-content:center;padding:4px 7px" ${wpRo ? "disabled" : ""}>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+        </button>
         <span id="bar-music-cur" style="font-size:11px;color:var(--muted);min-width:34px;font-variant-numeric:tabular-nums">${fmtMusicTime(state.musicCurTime)}</span>
         <input class="seek-slider" type="range" min="0" max="1000" value="${seekPct}" data-seek="music" style="--range-pct:${(seekPct / 10).toFixed(1)}%" ${wpRo ? "disabled" : ""} />
         <span id="bar-music-dur" style="font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums">${esc(state.musicDurSec > 0 ? fmtMusicTime(state.musicDurSec) : (item.dur || "0:00"))}</span>
@@ -4302,6 +4355,12 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       return renderContent(false);
     }
 
+    const queueNextBtn = e.target.closest("[data-queue-next]");
+    if (queueNextBtn) {
+      e.stopPropagation();
+      return enqueueMusicNext(queueNextBtn.dataset.queueNext);
+    }
+
     const remQueueBtn = e.target.closest("[data-remove-queue]");
     if (remQueueBtn) {
       e.stopPropagation();
@@ -4440,6 +4499,9 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
 
     const openTarget = e.target.closest("[data-open-id]");
     if (openTarget) {
+      if (Date.now() < suppressQueueClickUntil && openTarget.closest("#music-queue-scroll")) {
+        return;
+      }
       if (openTarget.dataset.openKind === "music") {
         const src = openTarget.dataset.openFrom || "";
         if (src === "playlist" && state.ytmPlaylistView && state.ytmPlaylistView.data && Array.isArray(state.ytmPlaylistView.data.tracks) && state.ytmPlaylistView.data.tracks.length) {
@@ -4940,6 +5002,22 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       }
       if (act === "prev-music") return stepMusic(-1);
       if (act === "next-music") return stepMusic(1);
+      if (act === "toggle-music-repeat") {
+        if (isWpGuestReadOnly()) return showWpToast("Modo Solo escuchar activo.");
+        state.musicRepeatOne = !state.musicRepeatOne;
+        renderBottomBar();
+        if (state.playerOpen && state.playerKind === "music") {
+          const sc = document.getElementById("music-queue-scroll");
+          const prevScrollTop = sc ? sc.scrollTop : 0;
+          renderContent(false);
+          requestAnimationFrame(() => {
+            const nextSc = document.getElementById("music-queue-scroll");
+            if (nextSc) nextSc.scrollTop = prevScrollTop;
+          });
+        }
+        showWpToast(state.musicRepeatOne ? "Bucle activado (repetir esta canción)" : "Bucle desactivado");
+        return;
+      }
       if (act === "toggle-theater") return toggleTheater();
       if (act === "toggle-fullscreen") return setFullscreen(!state.fullscreen);
       if (act === "replay-cascade") {
@@ -5899,6 +5977,164 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       syncAllOverlays(false);
       syncShelfArrows();
     });
+    initMusicQueueDrag();
+  }
+
+  function initMusicQueueDrag() {
+    let dragState = null;
+
+    const clearHoverClasses = (scrollEl) => {
+      if (!scrollEl) return;
+      scrollEl.querySelectorAll(".queue-row.drag-over-top, .queue-row.drag-over-bottom").forEach((el) => {
+        el.classList.remove("drag-over-top", "drag-over-bottom");
+      });
+    };
+
+    const updateTarget = (clientY) => {
+      if (!dragState || !dragState.scrollEl) return;
+      const rows = Array.from(dragState.scrollEl.querySelectorAll(".queue-row[data-queue-idx]"));
+      clearHoverClasses(dragState.scrollEl);
+      if (!rows.length) {
+        dragState.insertAt = 0;
+        return;
+      }
+      let insertAt = rows.length;
+      let chosenRow = null;
+      for (const r of rows) {
+        const rect = r.getBoundingClientRect();
+        if (clientY < rect.top + rect.height / 2) {
+          insertAt = Number(r.dataset.queueIdx);
+          chosenRow = r;
+          break;
+        }
+      }
+      dragState.insertAt = insertAt;
+      if (chosenRow) {
+        const idx = Number(chosenRow.dataset.queueIdx);
+        if (chosenRow !== dragState.row && idx !== dragState.fromIdx + 1) {
+          chosenRow.classList.add("drag-over-top");
+        }
+      } else {
+        const last = rows[rows.length - 1];
+        const lastIdx = Number(last.dataset.queueIdx);
+        if (last !== dragState.row && lastIdx !== dragState.fromIdx - 1) {
+          last.classList.add("drag-over-bottom");
+        }
+      }
+    };
+
+    const stepAutoScroll = () => {
+      if (!dragState || !dragState.active || !dragState.scrollEl) return;
+      const sRect = dragState.scrollEl.getBoundingClientRect();
+      const edge = 40;
+      const y = dragState.lastClientY;
+      let scrolled = false;
+      if (y < sRect.top + edge) {
+        dragState.scrollEl.scrollTop -= Math.max(2, Math.ceil((sRect.top + edge - y) / 4));
+        scrolled = true;
+      } else if (y > sRect.bottom - edge) {
+        dragState.scrollEl.scrollTop += Math.max(2, Math.ceil((y - (sRect.bottom - edge)) / 4));
+        scrolled = true;
+      }
+      if (scrolled) updateTarget(y);
+      dragState.rafId = requestAnimationFrame(stepAutoScroll);
+    };
+
+    const cleanup = () => {
+      if (!dragState) return;
+      if (dragState.rafId) cancelAnimationFrame(dragState.rafId);
+      if (dragState.ghost && dragState.ghost.parentNode) dragState.ghost.remove();
+      if (dragState.row) dragState.row.classList.remove("is-dragging");
+      if (dragState.scrollEl) {
+        dragState.scrollEl.classList.remove("is-dragging");
+        clearHoverClasses(dragState.scrollEl);
+      }
+      dragState = null;
+    };
+
+    document.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || isWpGuestReadOnly()) return;
+      const row = e.target.closest("#music-queue-scroll .queue-row[data-queue-idx]");
+      if (!row) return;
+      if (e.target.closest("button, .card-fav-btn, .ytm-inline-artist")) return;
+      const queue = Array.isArray(state.musicQueue) ? state.musicQueue : [];
+      if (queue.length < 2) return;
+      const fromIdx = Number(row.dataset.queueIdx);
+      if (!Number.isInteger(fromIdx) || fromIdx < 0 || fromIdx >= queue.length) return;
+      const onHandle = Boolean(e.target.closest(".queue-drag-handle"));
+      if (onHandle) e.preventDefault();
+      dragState = {
+        pointerId: e.pointerId,
+        row,
+        scrollEl: document.getElementById("music-queue-scroll"),
+        fromIdx,
+        insertAt: fromIdx,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastClientY: e.clientY,
+        threshold: onHandle ? 3 : 6,
+        active: false,
+        offsetY: 0,
+        ghost: null,
+        rafId: 0,
+      };
+    });
+
+    document.addEventListener("pointermove", (e) => {
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
+      dragState.lastClientY = e.clientY;
+      if (!dragState.active) {
+        const dy = Math.abs(e.clientY - dragState.startY);
+        if (dy < dragState.threshold) return;
+        const rect = dragState.row.getBoundingClientRect();
+        dragState.active = true;
+        dragState.offsetY = e.clientY - rect.top;
+        const ghost = dragState.row.cloneNode(true);
+        ghost.classList.remove("playing", "card-enter");
+        ghost.classList.add("queue-drag-ghost");
+        ghost.style.width = `${rect.width}px`;
+        ghost.style.left = `${rect.left}px`;
+        ghost.style.top = `${rect.top}px`;
+        document.body.appendChild(ghost);
+        dragState.ghost = ghost;
+        dragState.row.classList.add("is-dragging");
+        if (dragState.scrollEl) dragState.scrollEl.classList.add("is-dragging");
+        dragState.rafId = requestAnimationFrame(stepAutoScroll);
+      }
+      e.preventDefault();
+      if (dragState.ghost) {
+        dragState.ghost.style.top = `${e.clientY - dragState.offsetY}px`;
+      }
+      updateTarget(e.clientY);
+    });
+
+    const finishDrag = (e, commit) => {
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
+      const snapshot = dragState;
+      cleanup();
+      if (!snapshot.active || !commit) return;
+      suppressQueueClickUntil = Date.now() + 260;
+      const queue = Array.isArray(state.musicQueue) ? state.musicQueue : [];
+      if (snapshot.fromIdx < 0 || snapshot.fromIdx >= queue.length) return;
+      let toIdx = snapshot.fromIdx < snapshot.insertAt ? snapshot.insertAt - 1 : snapshot.insertAt;
+      toIdx = Math.max(0, Math.min(queue.length - 1, toIdx));
+      if (toIdx === snapshot.fromIdx) return;
+      const prevScrollTop = snapshot.scrollEl ? snapshot.scrollEl.scrollTop : 0;
+      const nextQueue = queue.slice();
+      const [moved] = nextQueue.splice(snapshot.fromIdx, 1);
+      if (!moved) return;
+      nextQueue.splice(toIdx, 0, moved);
+      state.musicQueue = nextQueue;
+      pushWpPartyAction("queue");
+      renderContent(false);
+      requestAnimationFrame(() => {
+        const nextSc = document.getElementById("music-queue-scroll");
+        if (nextSc) nextSc.scrollTop = prevScrollTop;
+      });
+    };
+
+    document.addEventListener("pointerup", (e) => finishDrag(e, true));
+    document.addEventListener("pointercancel", (e) => finishDrag(e, false));
   }
 
   window.addEventListener("beforeunload", () => {

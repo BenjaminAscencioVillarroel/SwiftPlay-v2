@@ -50,6 +50,7 @@ Empieza por **[`docs/README.md`](docs/README.md)** para ver el mapa completo de 
 - [Discord, Gemini y OverlayManager](docs/discord-gemini.md)
 - [Tickets, Ajustes, Atajos y CSS](docs/tickets-settings.md)
 - [WatchParty Relay (Cloudflare Worker)](watchparty_relay/README.md)
+- [Posibles mejoras (solo ideas, no implementar sin orden explícita)](docs/posibles-mejoras.md)
 
 ---
 
