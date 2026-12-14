@@ -3,18 +3,20 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 1 · **Resueltos:** 7
+- **Pendientes:** 0 · **Resueltos:** 8
 
 ## 🔴 Tickets Pendientes
 
-### - [ ] #T-BE-YWMS55 · [General] [Mejora / Agregar] [Prioridad: Baja] — reinicio
-- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-13 02:01
-- **Detalle:**
-  que al momento de reiniciar desde la app con el boton, que te diga si es build lopcal desde el git o si es que no hay, para tener un feedback y saber de donde son los cambios
+*(No hay tickets pendientes en este momento.)*
 
 ---
 
 ## ✅ Tickets Resueltos
+
+### - [x] #T-BE-YWMS55 · [General] [Mejora / Agregar] — reinicio
+- **Autor:** BenjaminAscencioVillarroel · **Resuelto:** 2026-12-14 04:32
+- **Detalle:**
+  que al momento de reiniciar desde la app con el boton, que te diga si es build lopcal desde el git o si es que no hay, para tener un feedback y saber de donde son los cambios
 
 ### - [x] #T-BE-YX3QR0 · [YT Music] [Fallo / Arreglar] — Animacion yt music
 - **Autor:** BenjaminAscencioVillarroel · **Resuelto:** 2026-12-14 03:50
@@ -61,12 +63,12 @@
       "kind": "feature",
       "platform": "General",
       "priority": "low",
-      "status": "pending",
+      "status": "resolved",
       "author": "BenjaminAscencioVillarroel",
       "assignee": "",
       "created_at": "2026-12-13 02:01",
-      "resolved_at": "",
-      "updated_at_ms": 1797138100523
+      "resolved_at": "2026-12-14 04:32",
+      "updated_at_ms": 1797233520000
     },
     {
       "id": "T-BE-YX3QR0",
