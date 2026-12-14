@@ -277,6 +277,9 @@ impl Default for PersistedState {
 }
 
 pub fn state_file_path() -> Result<PathBuf, String> {
+    if let Some(dir) = crate::active_profile_dir() {
+        return Ok(dir.join("state.json"));
+    }
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
@@ -431,21 +434,17 @@ fn dedup_clean(items: Vec<String>) -> Vec<String> {
     out
 }
 
-#[tauri::command]
-pub fn load_app_state() -> Result<PersistedState, String> {
-    let path = state_file_path()?;
+pub fn load_state_from_path(path: &std::path::Path) -> Result<PersistedState, String> {
     if !path.exists() {
         return Ok(PersistedState::default());
     }
-    let raw = fs::read_to_string(&path)
+    let raw = fs::read_to_string(path)
         .map_err(|e| format!("Error al leer state.json: {e}"))?;
     let parsed: PersistedState = serde_json::from_str(&raw).unwrap_or_default();
     Ok(sanitize_state(parsed))
 }
 
-#[tauri::command]
-pub fn save_app_state(state: PersistedState) -> Result<(), String> {
-    let path = state_file_path()?;
+pub fn save_state_to_path(path: &std::path::Path, state: PersistedState) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("No se pudo crear carpeta de datos locales: {e}"))?;
@@ -456,11 +455,23 @@ pub fn save_app_state(state: PersistedState) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json.as_bytes())
         .map_err(|e| format!("Error al escribir temporal state.json: {e}"))?;
-    if let Err(e) = fs::rename(&tmp, &path) {
-        let _ = fs::remove_file(&path);
-        fs::rename(&tmp, &path).map_err(|_| format!("Error al reemplazar state.json: {e}"))?;
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(path);
+        fs::rename(&tmp, path).map_err(|_| format!("Error al reemplazar state.json: {e}"))?;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn load_app_state() -> Result<PersistedState, String> {
+    let path = state_file_path()?;
+    load_state_from_path(&path)
+}
+
+#[tauri::command]
+pub fn save_app_state(state: PersistedState) -> Result<(), String> {
+    let path = state_file_path()?;
+    save_state_to_path(&path, state)
 }
 
 #[cfg(test)]

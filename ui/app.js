@@ -74,6 +74,7 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
     appBuildTag: "v0.1.0",
     appBuildSha: "",
     appBuildBranch: "",
+    isTestInstance: false,
     playerLoading: false,
     discordTheater: false,
     discordMounted: false,
@@ -3637,7 +3638,9 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
            <button class="user-chip yt-logged" type="button" data-action="toggle-user-menu" title="${esc(acc.handle || acc.name)}">
              <div class="user-avatar">${accAvatar}</div>
              <span>${esc(accLabel)}</span>
-             ${acc.is_premium ? `<span class="yt-prem-badge">Premium</span>` : ""}
+             ${state.isTestInstance
+               ? `<span class="yt-test-badge" title="Instancia aislada wp_test · se cierra por completo al salir">Test</span>`
+               : (acc.is_premium ? `<span class="yt-prem-badge">Premium</span>` : "")}
            </button>
            <div class="user-menu-pop ${state.userMenuOpen ? "open" : ""}" id="user-menu-pop">
              <div class="user-menu-head">
@@ -3652,6 +3655,9 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
            <button class="user-chip" type="button" data-action="yt-login" title="Iniciar sesión con Google (DPAPI cifrado local)">
              <div class="user-avatar" style="background:#FF0033;color:#FFF">G</div>
              <span>${esc(accLabel)}</span>
+             ${state.isTestInstance
+               ? `<span class="yt-test-badge" title="Instancia aislada wp_test · se cierra por completo al salir">Test</span>`
+               : ""}
            </button>
          </div>`;
 
@@ -3714,7 +3720,7 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
             </button>`;
         })() : ""}
         ${SP.views.winControlsHtml({
-          includeUpdate: true,
+          includeUpdate: !state.isTestInstance,
           updateBuilding: state.updateBuilding,
           updateReady: state.updateReady,
           updateSource: state.updateSource,
@@ -5367,6 +5373,18 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
         renderContent(false);
         requestAnimationFrame(() => renderContent(true));
       }
+      if (act === "spawn-wp-test") {
+        tauriInvoke("spawn_wp_test_instance")
+          .then((code) => {
+            logInfo("WATCHPARTY", `spawn_test_ok code=${String(code || "")}`);
+            showWpToast(`Copia de pruebas abierta (${String(code || "TEST")})`);
+          })
+          .catch((err) => {
+            logError("WATCHPARTY", `spawn_test_err err=${String(err || "")}`);
+            showWpToast(String(err || "No se pudo abrir la instancia de pruebas."));
+          });
+        return;
+      }
       if (act === "update-restart") {
         if (state.updateReady && state.updateSource === "local") {
           tauriInvoke("trigger_update_restart").catch(() => {});
@@ -6292,14 +6310,22 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
     try {
       const binfo = await tauriInvoke("get_app_build_info");
       const rawTag = binfo && (binfo.build_tag || binfo.tag || binfo.version);
-      if (rawTag || (binfo && binfo.sha)) {
+      if (rawTag || (binfo && binfo.sha) || (binfo && typeof binfo.is_test_instance === "boolean")) {
         if (rawTag) state.appBuildTag = String(rawTag);
         state.appBuildSha = String((binfo && binfo.sha) || "").trim();
         state.appBuildBranch = String((binfo && binfo.branch) || "");
-        renderRail();
+        state.isTestInstance = Boolean(binfo && binfo.is_test_instance);
+        if (state.isTestInstance) {
+          state.discordAutoConnect = false;
+          state.platform = "ytmusic";
+          state.subtab = "Escuchar juntos";
+          renderAll(false);
+        } else {
+          renderRail();
+        }
       }
     } catch (_) {}
-    logInfo("BOOT", `UI ready · ${state.appBuildTag}${state.appBuildBranch ? ` (${state.appBuildBranch})` : ""}`);
+    logInfo("BOOT", `UI ready · mode=${state.isTestInstance ? "TEST" : "MAIN"} · ${state.appBuildTag}${state.appBuildBranch ? ` (${state.appBuildBranch})` : ""}`);
 
     try {
       const prof = await tauriInvoke("yt_get_account_status");
@@ -6316,17 +6342,19 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
     };
 
     const preloadList = [];
-    if (isServiceEnabled("youtube")) {
-      preloadList.push(ensureYoutubeHome(true).finally(() => bumpTask("YouTube listo...")));
-    }
-    if (isServiceEnabled("twitch")) {
-      preloadList.push(ensureLiveFeedFor("twitch", "Español", "", true).finally(() => bumpTask("Twitch listo...")));
-    }
-    if (isServiceEnabled("kick")) {
-      preloadList.push(ensureLiveFeedFor("kick", "Español", "", true).finally(() => bumpTask("Kick listo...")));
-    }
-    if (isServiceEnabled("youtube") || isServiceEnabled("twitch") || isServiceEnabled("kick")) {
-      preloadList.push(pollFavoritesLive().finally(() => bumpTask("Favoritos sincronizados")));
+    if (!state.isTestInstance) {
+      if (isServiceEnabled("youtube")) {
+        preloadList.push(ensureYoutubeHome(true).finally(() => bumpTask("YouTube listo...")));
+      }
+      if (isServiceEnabled("twitch")) {
+        preloadList.push(ensureLiveFeedFor("twitch", "Español", "", true).finally(() => bumpTask("Twitch listo...")));
+      }
+      if (isServiceEnabled("kick")) {
+        preloadList.push(ensureLiveFeedFor("kick", "Español", "", true).finally(() => bumpTask("Kick listo...")));
+      }
+      if (isServiceEnabled("youtube") || isServiceEnabled("twitch") || isServiceEnabled("kick")) {
+        preloadList.push(pollFavoritesLive().finally(() => bumpTask("Favoritos sincronizados")));
+      }
     }
     totalTasks = Math.max(1, preloadList.length);
     if (isServiceEnabled("ytmusic")) {
@@ -6352,9 +6380,12 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
       }
     }, 1000);
     setInterval(pollAppMetrics, 4000);
-    setInterval(pollFavoritesLive, 90000);
-    setTimeout(pollUpdateReady, 2000);
-    setTimeout(autoConnectDiscordBackground, 1800);
+    if (!state.isTestInstance) {
+      setInterval(pollFavoritesLive, 90000);
+      setTimeout(pollUpdateReady, 2000);
+      setTimeout(autoConnectDiscordBackground, 1800);
+      setInterval(pollUpdateReady, 8000);
+    }
     setTimeout(() => {
       tauriInvoke("wp_get_status").then((st) => {
         if (st && typeof st === "object") {
@@ -6373,7 +6404,6 @@ import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSett
       if (wp.partyHostCode && wp.partyHostCode !== wp.myCode) return;
       pushWpPresence(true);
     }, 15000);
-    setInterval(pollUpdateReady, 8000);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) pollAppMetrics(true);
     });

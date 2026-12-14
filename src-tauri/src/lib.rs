@@ -29,6 +29,20 @@ fn app_data_dir() -> Option<PathBuf> {
         .map(|p| PathBuf::from(p).join("SwiftPlay-v2"))
 }
 
+pub fn is_test_instance() -> bool {
+    static IS_TEST: OnceLock<bool> = OnceLock::new();
+    *IS_TEST.get_or_init(|| std::env::args().any(|a| a == "--wp-test"))
+}
+
+pub fn active_profile_dir() -> Option<PathBuf> {
+    let base = app_data_dir()?;
+    if is_test_instance() {
+        Some(base.join("wp_test"))
+    } else {
+        Some(base)
+    }
+}
+
 fn port_file_path() -> Option<PathBuf> {
     app_data_dir().map(|d| d.join("instance.port"))
 }
@@ -359,7 +373,7 @@ pub fn append_app_log(module: &str, msg: &str) {
     static APP_LOG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     let lock = APP_LOG_LOCK.get_or_init(|| Mutex::new(()));
     let _guard = lock.lock();
-    let Some(dir) = app_data_dir() else {
+    let Some(dir) = active_profile_dir() else {
         return;
     };
     let _ = fs::create_dir_all(&dir);
@@ -393,9 +407,10 @@ pub fn append_app_log(module: &str, msg: &str) {
     } else {
         mod_clean.to_ascii_uppercase()
     };
+    let inst_tag = if is_test_instance() { "TEST" } else { "MAIN" };
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log_path) {
         let clean = msg.replace('\r', " ").replace('\n', " ");
-        let _ = writeln!(f, "[{secs}.{ms:03}] [{mod_tag}] {clean}");
+        let _ = writeln!(f, "[{secs}.{ms:03}] [{inst_tag}] [{mod_tag}] {clean}");
     }
 }
 
@@ -407,12 +422,79 @@ fn app_log(module: String, msg: String) {
 
 #[tauri::command]
 fn get_app_build_info() -> serde_json::Value {
+    let log_path = active_profile_dir()
+        .map(|d| d.join("swiftplay_debug.log").to_string_lossy().to_string())
+        .unwrap_or_default();
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "sha": env!("SP_GIT_SHA"),
         "build_tag": env!("SP_BUILD_TAG"),
         "branch": env!("SP_GIT_BRANCH"),
+        "is_test_instance": is_test_instance(),
+        "log_path": log_path,
     })
+}
+
+#[tauri::command]
+fn spawn_wp_test_instance() -> Result<String, String> {
+    if is_test_instance() {
+        return Err("Ya estás ejecutando la instancia de pruebas.".to_string());
+    }
+    let Some(base_dir) = app_data_dir() else {
+        return Err("No se encontró %LOCALAPPDATA%.".to_string());
+    };
+    let test_dir = base_dir.join("wp_test");
+    fs::create_dir_all(&test_dir)
+        .map_err(|e| format!("No se pudo crear carpeta wp_test: {e}"))?;
+    let test_state_path = test_dir.join("state.json");
+
+    let main_st = core::storage::load_app_state().unwrap_or_default();
+    let mut test_st = core::storage::load_state_from_path(&test_state_path).unwrap_or_default();
+
+    test_st.discord_auto_connect = false;
+    if test_st.watchparty_relay_url.trim().is_empty() && !main_st.watchparty_relay_url.trim().is_empty() {
+        test_st.watchparty_relay_url = main_st.watchparty_relay_url.clone();
+    }
+    if test_st.watchparty_code.trim().len() < 4 || !test_st.watchparty_code.starts_with("TEST-") {
+        let raw = core::storage::generate_wp_code();
+        let suf = raw.split('-').nth(1).unwrap_or("0001");
+        test_st.watchparty_code = format!("TEST-{suf}");
+    }
+    if test_st.watchparty_secret.trim().len() < 16 {
+        test_st.watchparty_secret = core::storage::generate_wp_secret();
+    }
+    if test_st.watchparty_display_name.trim().is_empty() {
+        test_st.watchparty_display_name = "Invitado Test".to_string();
+    }
+    let main_code = main_st.watchparty_code.trim().to_ascii_uppercase();
+    if main_code.len() >= 4
+        && main_code != test_st.watchparty_code
+        && !test_st.watchparty_friends.iter().any(|f| f.code.eq_ignore_ascii_case(&main_code))
+    {
+        let main_name = if !main_st.watchparty_display_name.trim().is_empty() {
+            main_st.watchparty_display_name.clone()
+        } else {
+            "Principal".to_string()
+        };
+        test_st.watchparty_friends.insert(0, core::storage::WatchPartyFriend {
+            code: main_code,
+            name: main_name,
+        });
+    }
+
+    let final_code = test_st.watchparty_code.clone();
+    core::storage::save_state_to_path(&test_state_path, test_st)?;
+
+    let exe = std::env::current_exe().map_err(|e| format!("No se pudo ubicar el ejecutable: {e}"))?;
+    let mut cmd = Command::new(&exe);
+    cmd.arg("--wp-test")
+        .env_remove("WEBVIEW2_USER_DATA_FOLDER")
+        .env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
+    cmd.spawn()
+        .map_err(|e| format!("No se pudo abrir la instancia de pruebas: {e}"))?;
+
+    append_app_log("WATCHPARTY", &format!("spawn_test_instance code={final_code}"));
+    Ok(final_code)
 }
 
 pub fn append_discord_log(msg: &str) {
@@ -845,6 +927,9 @@ fn sync_brand_icons(
     sig: String,
     is_light: bool,
 ) -> Result<(), String> {
+    if is_test_instance() {
+        return Ok(());
+    }
     if rgba.len() != (size * size * 4) as usize {
         return Err("invalid icon rgba length".into());
     }
@@ -918,8 +1003,10 @@ fn quit_app(app: AppHandle) {
     webviews::gemini::close_gemini(&app);
     webviews::browser::close_web(&app);
     social::watchparty::shutdown_watchparty();
-    if let Some(pf) = port_file_path() {
-        let _ = fs::remove_file(pf);
+    if !is_test_instance() {
+        if let Some(pf) = port_file_path() {
+            let _ = fs::remove_file(pf);
+        }
     }
     app.exit(0);
     std::process::exit(0);
@@ -1675,31 +1762,36 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     {
         win32::set_app_user_model_id(APP_USER_MODEL_ID);
+        if is_test_instance() {
+            if let Some(wv_dir) = active_profile_dir().map(|d| d.join("webview2")) {
+                let _ = fs::create_dir_all(&wv_dir);
+                std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &wv_dir);
+            }
+        }
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
             "--js-flags=--max-old-space-size=512 --disable-features=msSmartScreenProtection,Translate,OptimizationHints,msEdgeShoppingAssist --disable-background-networking --disable-background-timer-throttling --disable-renderer-backgrounding --autoplay-policy=no-user-gesture-required",
         );
     }
 
-    if try_focus_existing_instance() {
+    if !is_test_instance() && try_focus_existing_instance() {
         return;
     }
 
     tauri::Builder::default()
         .setup(|app| {
-            start_instance_listener(app.handle().clone());
-
-            let show_item = MenuItemBuilder::with_id("show", "Abrir SwiftPlay v2").build(app)?;
-            let quit_item = MenuItemBuilder::with_id("quit", "Salir").build(app)?;
-            let menu = MenuBuilder::new(app)
-                .item(&show_item)
-                .item(&quit_item)
-                .build()?;
+            let is_test = is_test_instance();
+            if !is_test {
+                start_instance_listener(app.handle().clone());
+            }
 
             let default_icon = Image::from_bytes(include_bytes!("../icons/icon.png"))?;
 
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_icon(default_icon.clone());
+                if is_test {
+                    let _ = win.set_title("SwiftPlay v2 [TEST WP]");
+                }
                 let _ = win.show();
                 let _ = win.set_focus();
                 #[cfg(target_os = "windows")]
@@ -1708,49 +1800,60 @@ pub fn run() {
                 }
             }
 
-            let tray = TrayIconBuilder::with_id("main-tray")
-                .icon(default_icon)
-                .tooltip("SwiftPlay v2")
-                .menu(&menu)
-                .on_menu_event(|app, event| match event.id().as_ref() {
-                    "show" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.unminimize();
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
-                    }
-                    "quit" => {
-                        if let Some(pf) = port_file_path() {
-                            let _ = fs::remove_file(pf);
-                        }
-                        app.exit(0);
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        if let Some(win) = tray.app_handle().get_webview_window("main") {
-                            let _ = win.unminimize();
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
-                    }
-                })
-                .build(app)?;
+            if !is_test {
+                let show_item = MenuItemBuilder::with_id("show", "Abrir SwiftPlay v2").build(app)?;
+                let quit_item = MenuItemBuilder::with_id("quit", "Salir").build(app)?;
+                let menu = MenuBuilder::new(app)
+                    .item(&show_item)
+                    .item(&quit_item)
+                    .build()?;
 
-            app.manage(TrayState(tray));
+                let tray = TrayIconBuilder::with_id("main-tray")
+                    .icon(default_icon)
+                    .tooltip("SwiftPlay v2")
+                    .menu(&menu)
+                    .on_menu_event(|app, event| match event.id().as_ref() {
+                        "show" => {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.unminimize();
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        }
+                        "quit" => {
+                            if let Some(pf) = port_file_path() {
+                                let _ = fs::remove_file(pf);
+                            }
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            if let Some(win) = tray.app_handle().get_webview_window("main") {
+                                let _ = win.unminimize();
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
+                        }
+                    })
+                    .build(app)?;
+
+                app.manage(TrayState(tray));
+            }
             let init_state = core::storage::load_app_state().unwrap_or_default();
             webviews::discord::set_discord_notify_config(
                 init_state.discord_notify_mode.clone(),
                 init_state.discord_allowed_channels.clone(),
             );
-            core::hotkeys::start_hotkeys(app.handle().clone(), init_state.global_hotkeys);
+            if !is_test {
+                core::hotkeys::start_hotkeys(app.handle().clone(), init_state.global_hotkeys);
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1810,10 +1913,15 @@ pub fn run() {
                     let _ = media::live_chat::close_live_chat();
                     let _ = media::hls_proxy::hls_proxy_stop();
                     youtube::video::shutdown_ytdlp_worker();
-                    if let Some(pf) = port_file_path() {
-                        let _ = fs::remove_file(pf);
+                    if !is_test_instance() {
+                        if let Some(pf) = port_file_path() {
+                            let _ = fs::remove_file(pf);
+                        }
                     }
                     window.app_handle().exit(0);
+                    if is_test_instance() {
+                        std::process::exit(0);
+                    }
                 }
                 _ => {}
             }
@@ -1831,6 +1939,7 @@ pub fn run() {
             start_background_update,
             get_update_build_status,
             get_app_build_info,
+            spawn_wp_test_instance,
             app_log,
             get_app_metrics,
             open_external_url,

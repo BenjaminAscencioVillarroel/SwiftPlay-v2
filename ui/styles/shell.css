@@ -295,7 +295,7 @@
   width: 100%; background: transparent; border: none; outline: none; font-size: 12.5px; color: var(--text);
 }
 .search-wrap input::placeholder { color: var(--muted); }
-.top-tools { display: flex; align-items: center; gap: 7px; margin-left: auto; }
+.top-tools { display: flex; align-items: center; gap: 7px; margin-left: auto; position: relative; z-index: 5; }
 .tool-btn {
   height: 32px; padding: 0 10px; border-radius: 8px; font-size: 11.5px; font-weight: 600;
   background: var(--surface1); border: 1px solid var(--border); color: var(--muted);
@@ -321,6 +321,10 @@
 .yt-prem-badge {
   padding: 1px 6px; border-radius: 99px; font-size: 10px; font-weight: 800;
   background: rgba(255, 0, 51, 0.16); border: 1px solid rgba(255, 0, 51, 0.48); color: #FF5C77;
+}
+.yt-test-badge {
+  padding: 1px 6px; border-radius: 99px; font-size: 10px; font-weight: 800;
+  background: rgba(245, 158, 11, 0.18); border: 1px solid rgba(245, 158, 11, 0.55); color: #FDE68A;
 }
 .user-menu-pop {
   position: absolute; top: 38px; right: 0; width: 245px; padding: 8px;

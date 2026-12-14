@@ -370,6 +370,15 @@ export function createSettingsController({
           <span style="font-size:13px">Conexión WatchParty (${esc(wp.myCode || "—")})</span>
           <button class="subtab-pill" data-wp-act="toggle-power">${wp.connected || wp.connecting ? "Desconectar" : "Conectar"}</button>
         </div>
+        ${state.isTestInstance
+          ? `<div class="color-pick-row"><span style="font-size:12.5px;color:var(--muted)">Estás usando la instancia de pruebas (perfil aislado <code>wp_test</code> · se cierra por completo al salir).</span></div>`
+          : `<div class="color-pick-row">
+               <div style="display:flex;flex-direction:column;gap:2px">
+                 <span style="font-size:13px;font-weight:600">Instancia de pruebas WatchParty</span>
+                 <span style="font-size:11px;color:var(--muted)">Abre una copia aislada (0% consumo al cerrarla)</span>
+               </div>
+               <button type="button" class="subtab-pill active" data-action="spawn-wp-test">Abrir copia test</button>
+             </div>`}
         <div style="font-size:11.5px;color:var(--muted);margin-top:-4px">Administra tu servidor, amigos y sala desde <strong>YT Music → Escuchar juntos</strong>.</div>
       `;
     } else {
