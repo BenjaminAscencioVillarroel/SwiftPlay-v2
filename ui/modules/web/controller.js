@@ -300,7 +300,7 @@ export function createWebController({
       logInfo("WEB", `tab_select slot=${tab.slot} mounted=${Boolean(tab.mounted)} viewHome=${Boolean(tab.viewHome)}`);
       overlayManager.syncAll(true);
       renderTopBar();
-      renderContent(false);
+      renderContent(Boolean(tab.viewHome));
       updateWebLoadingUi();
       requestAnimationFrame(() => overlayManager.syncAll(false));
       return true;
@@ -318,7 +318,7 @@ export function createWebController({
       logInfo("WEB", `tab_new slot=${slot}`);
       overlayManager.syncAll(true);
       renderTopBar();
-      renderContent(false);
+      renderContent(true);
       return true;
     }
     if (act === "web-tab-close") {
@@ -343,7 +343,7 @@ export function createWebController({
       }
       overlayManager.syncAll(true);
       renderTopBar();
-      renderContent(false);
+      renderContent(Boolean(activeWebTab() && activeWebTab().viewHome));
       updateWebLoadingUi();
       requestAnimationFrame(() => overlayManager.syncAll(false));
       return true;
@@ -374,7 +374,7 @@ export function createWebController({
         logInfo("WEB", `tab_home slot=${tab.slot}`);
         overlayManager.syncAll(true);
         renderTopBar();
-        renderContent(false);
+        renderContent(true);
       }
       return true;
     }
@@ -401,7 +401,7 @@ export function createWebController({
       state.webTabs = [createWebTab(0)];
       state.activeWebTabSlot = 0;
       renderTopBar();
-      renderContent(false);
+      renderContent(true);
       return true;
     }
     if (act === "web-toggle-bookmark") {

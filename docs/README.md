@@ -20,7 +20,8 @@ Guía técnica por módulo para que cualquier desarrollador o asistente de IA ub
 * `main.js` — Carga `core/data.js`, `core/views_registry.js`, inicializa `window.__SP_CORE__` y arranca `app.js`.
 * `core/` — `data.js` (temas y plataformas), `events.js` (EventBus), `tauri.js` (`tauriInvoke`/`tauriListen`/`uiTrace`), `logger.js`, `module_boundary.js` (`safeCall`/`safeRender`), `overlay_manager.js` (árbitro único para Discord/Gemini/Web), `view_helpers.js`, `views_registry.js`.
 * `decks/` — `player_view.js` (vista del reproductor expandido) y `pip_controller.js` (Mini-PiP arrastrable/redimensionable).
-* `modules/` — Vistas y controladores por módulo (`youtube/{video_view,video_feed,music_view}.js`, `live/{feeds_controller,chat_controller}.js`, `web/{view,controller}.js`, `discord/{view,controller}.js`, `gemini/{view,controller}.js`, `watchparty/`, `tickets/`).
+* `modules/` — Vistas y controladores por módulo (`youtube/{video_view,video_feed,music_view}.js`, `live/{feeds_controller,chat_controller}.js`, `web/{view,controller}.js`, `discord/{view,controller}.js`, `gemini/{view,controller}.js`, `tickets/{view,controller}.js`, `settings/controller.js`, `watchparty/`).
+* `styles.css` + `styles/` — Manifiesto CSS e importación ordenada de 8 hojas (`base`, `shell`, `feeds`, `decks`, `discord`, `bars_modals_pip`, `web`, `tickets_wp`).
 
 ---
 
@@ -36,7 +37,7 @@ Guía técnica por módulo para que cualquier desarrollador o asistente de IA ub
 * **Archivo:** `%LOCALAPPDATA%\SwiftPlay-v2\swiftplay_debug.log` (rotación automática al superar `524,288` bytes).
 * **Desde Rust:** `crate::append_app_log("MODULO", "mensaje")`.
 * **Desde UI:** `logInfo("MODULO", "mensaje")`, `logWarn`, `logError` en [`ui/core/logger.js`](../ui/core/logger.js) (reenvían al comando Tauri `app_log`).
-* **Feedback de compilación:** el header muestra `version: v0.1.0 · <sha> · <HH:MM>` desde `build.rs` + `get_app_build_info`.
+* **Feedback de compilación (automático):** [`src-tauri/build.rs`](../src-tauri/build.rs) inyecta en tiempo de compilación el hash corto del commit (`SP_GIT_SHA` vía `git rev-parse --short HEAD`), la rama (`SP_GIT_BRANCH`) y la hora (`SP_BUILD_TAG`), expuestos por `get_app_build_info`. La barra lateral izquierda muestra automáticamente ese ID de commit debajo del monitor de CPU/GPU/RAM; para que un cambio quede reflejado en la etiqueta de compilación, basta hacer commit antes de compilar `--release`.
 
 ---
 
@@ -62,4 +63,5 @@ Guía técnica por módulo para que cualquier desarrollador o asistente de IA ub
 * [Navegador Web (3 pestañas)](web.md)
 * [YouTube Video, Twitch, Kick, Live Chat & Mini-PiP](youtube-video-live.md)
 * [Discord, Gemini & OverlayManager](discord-gemini.md)
-* *(Se irán agregando los módulos restantes conforme avance la reconstrucción: WatchParty, Tickets y Ajustes).*
+* [Tickets, Ajustes y Estilos CSS](tickets-settings.md)
+* *(Restantes antes del cierre: WatchParty).*

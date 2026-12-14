@@ -1,0 +1,278 @@
+/* Rail badge & Tickets Dashboard */
+.visually-hidden {
+  position: absolute; clip-path: inset(50%); overflow: hidden;
+  width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; white-space: nowrap;
+}
+.rail-btn { position: relative; }
+.rail-badge-count {
+  position: absolute; top: 3px; right: 3px;
+  min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px;
+  background: #F59E0B; color: #0B0C0E;
+  font-size: 9.5px; font-weight: 800; line-height: 15px; text-align: center;
+  pointer-events: none; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+}
+
+.tickets-wrap {
+  display: flex; flex-direction: column; gap: 14px;
+  max-width: 1260px; margin: 0 auto; width: 100%;
+}
+.tickets-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  padding: 14px 18px; border-radius: 14px;
+  background: var(--surface1); border: 1px solid color-mix(in srgb, #F59E0B 34%, var(--border));
+}
+.tickets-banner-info { min-width: 240px; flex: 1; }
+.tickets-banner-title { font-size: 15px; font-weight: 800; color: var(--text); }
+.tickets-banner-sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
+.tickets-banner-sub code {
+  padding: 1px 6px; border-radius: 5px; background: var(--surface2);
+  border: 1px solid var(--border); color: #FBBF24; font-size: 11.5px;
+}
+.tickets-sync-line {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 6px; font-size: 11.5px; color: var(--muted);
+}
+.tickets-sync-line.is-ok { color: #6EE7B7; }
+.tk-author-self { color: var(--muted); }
+.tk-author-badge {
+  padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface1));
+  color: var(--text);
+}
+.tk-assignee-badge {
+  padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  border: 1px solid color-mix(in srgb, #38BDF8 45%, var(--border));
+  background: color-mix(in srgb, #38BDF8 14%, var(--surface1));
+  color: #7DD3FC;
+}
+.tickets-banner-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tickets-error-msg {
+  padding: 10px 14px; border-radius: 10px;
+  background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #FCA5A5; font-size: 12.5px;
+}
+.tickets-grid {
+  display: grid; grid-template-columns: minmax(310px, 395px) minmax(0, 1fr);
+  gap: 16px; align-items: start;
+}
+@media (max-width: 940px) {
+  .tickets-grid { grid-template-columns: 1fr; }
+}
+.tickets-form-card, .tickets-list-card {
+  background: var(--surface1); border: 1px solid var(--border);
+  border-radius: 14px; padding: 16px 18px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.tickets-card-heading {
+  margin: 0; font-size: 14.5px; font-weight: 800; color: var(--text);
+}
+#tickets-form {
+  display: flex; flex-direction: column; gap: 12px;
+}
+.tk-field {
+  display: flex; flex-direction: column; gap: 5px;
+}
+.tk-field label, .tk-fieldset legend {
+  font-size: 12px; font-weight: 700; color: var(--muted);
+}
+.tk-row-2 {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 10px;
+}
+.tk-input, .tk-select, .tk-textarea, .tk-search-input {
+  font: inherit; font-size: 13px; color: var(--text);
+  background: var(--base); border: 1px solid var(--border);
+  border-radius: 9px; padding: 8px 11px; box-sizing: border-box;
+  transition: border-color 140ms ease;
+}
+.tk-input:focus-visible, .tk-select:focus-visible, .tk-textarea:focus-visible, .tk-search-input:focus-visible {
+  outline: 2px solid #F59E0B; outline-offset: 1px; border-color: #F59E0B;
+}
+.tk-input:user-invalid, .tk-textarea:user-invalid {
+  border-color: #EF4444;
+}
+.tk-textarea {
+  resize: vertical; min-height: 106px; line-height: 1.45;
+}
+.tk-fieldset {
+  border: 1px solid var(--border); border-radius: 10px;
+  padding: 8px 10px 10px; margin: 0;
+}
+.tk-fieldset legend { padding: 0 5px; }
+.tk-radio-row {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px;
+}
+.tk-radio-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border-radius: 8px; cursor: pointer;
+  background: var(--base); border: 1px solid var(--border);
+  font-size: 12px; font-weight: 600; color: var(--muted);
+  transition: all 120ms ease;
+}
+.tk-radio-pill input[type="radio"] {
+  accent-color: #F59E0B; margin: 0;
+}
+.tk-radio-pill.selected, .tk-radio-pill:has(input:checked) {
+  background: color-mix(in srgb, #F59E0B 16%, var(--surface2));
+  border-color: #F59E0B; color: var(--text);
+}
+.tk-form-btns {
+  display: flex; align-items: center; gap: 8px; margin-top: 2px;
+}
+.tk-submit-btn {
+  height: 34px; padding: 0 16px; font-size: 12.5px; font-weight: 700;
+}
+.tickets-list-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--border); padding-bottom: 10px;
+}
+.tickets-tabs {
+  display: flex; align-items: center; gap: 6px;
+}
+.tickets-tab {
+  height: 30px; padding: 0 12px; border-radius: 8px;
+  background: transparent; border: 1px solid transparent;
+  color: var(--muted); font-size: 12.5px; font-weight: 700; cursor: pointer;
+  transition: all 120ms ease;
+}
+.tickets-tab:hover { color: var(--text); background: var(--surface2); }
+.tickets-tab[aria-selected="true"] {
+  background: color-mix(in srgb, #F59E0B 16%, var(--surface2));
+  border-color: color-mix(in srgb, #F59E0B 50%, var(--border));
+  color: var(--text);
+}
+.tk-search-input { height: 32px; width: 210px; padding: 0 10px; font-size: 12.5px; }
+.tickets-items-scroll {
+  display: flex; flex-direction: column; gap: 10px;
+}
+.ticket-item-card {
+  padding: 13px 15px; border-radius: 12px;
+  background: var(--base); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 8px;
+  transition: border-color 140ms ease;
+}
+.ticket-item-card:hover { border-color: color-mix(in srgb, #F59E0B 45%, var(--border)); }
+.ticket-item-card.is-resolved { opacity: 0.72; }
+.ticket-item-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.ticket-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.tk-id-badge, .tk-plat-badge, .tk-kind-badge, .tk-prio-badge {
+  padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  border: 1px solid var(--border); background: var(--surface1); color: var(--muted);
+}
+.tk-id-badge { color: #FBBF24; border-color: color-mix(in srgb, #F59E0B 40%, var(--border)); }
+.tk-plat-badge { color: var(--text); background: var(--surface2); }
+.tk-kind-badge.is-bug { color: #FCA5A5; border-color: rgba(239, 68, 68, 0.38); background: rgba(239, 68, 68, 0.12); }
+.tk-kind-badge.is-feature { color: #93C5FD; border-color: rgba(59, 130, 246, 0.38); background: rgba(59, 130, 246, 0.12); }
+.tk-kind-badge.is-opt { color: #6EE7B7; border-color: rgba(16, 185, 129, 0.38); background: rgba(16, 185, 129, 0.12); }
+.tk-prio-badge.prio-high { color: #FCA5A5; border-color: rgba(239, 68, 68, 0.4); }
+.tk-prio-badge.prio-low { color: var(--muted); }
+.tk-date-txt { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ticket-item-title { font-size: 14px; font-weight: 700; color: var(--text); }
+.ticket-item-card.is-resolved .ticket-item-title { text-decoration: line-through; color: var(--muted); }
+.ticket-item-desc {
+  font-size: 12.5px; color: var(--muted); line-height: 1.48;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.ticket-item-actions {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 2px;
+}
+.tk-del-btn:hover {
+  border-color: rgba(239, 68, 68, 0.55); color: #FCA5A5; background: rgba(239, 68, 68, 0.14);
+}
+.tickets-empty-state {
+  padding: 36px 18px; text-align: center; border-radius: 12px;
+  border: 1px dashed var(--border); background: var(--base);
+}
+.tickets-empty-state code {
+  padding: 1px 5px; border-radius: 4px; background: var(--surface2); color: #FBBF24;
+}
+
+/* === YT Music Escuchar juntos (WatchParty) === */
+.wp-music-panel {
+  display: flex; flex-direction: column; gap: 12px;
+  max-width: 820px; width: 100%;
+}
+.wp-music-panel.is-compact {
+  max-width: none; flex: 1; min-height: 0; overflow-y: auto; padding-right: 4px;
+}
+.wp-music-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 12px 14px; border-radius: 12px;
+  background: var(--surface1); border: 1px solid var(--border);
+}
+.wp-music-ico {
+  width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface2));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
+  display: flex; align-items: center; justify-content: center;
+}
+.wp-setup-card {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px 14px; border-radius: 12px;
+  background: var(--surface1); border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+.wp-perm-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 10px 14px; border-radius: 11px; cursor: pointer;
+  background: var(--surface1); border: 1px solid var(--border);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.wp-perm-row:hover {
+  border-color: var(--accent); background: var(--surface2);
+}
+.wp-party-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; border-radius: 11px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface1));
+  border: 1px solid color-mix(in srgb, var(--accent) 48%, var(--border));
+}
+.wp-party-banner.is-readonly {
+  background: color-mix(in srgb, #F59E0B 12%, var(--surface1));
+  border-color: color-mix(in srgb, #F59E0B 45%, var(--border));
+}
+.wp-err-line {
+  font-size: 12px; color: #FF6B81; padding: 8px 12px; border-radius: 9px;
+  background: rgba(255, 107, 129, 0.12); border: 1px solid rgba(255, 107, 129, 0.35);
+}
+.wp-friend-row {
+  display: flex; align-items: center; gap: 11px;
+  padding: 10px 12px; border-radius: 11px;
+  background: var(--surface1); border: 1px solid var(--border);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.wp-friend-row:hover {
+  background: var(--surface2); border-color: rgba(255, 255, 255, 0.18);
+}
+.wp-friend-row.joined {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface1));
+}
+.wp-readonly-badge {
+  margin-top: 10px; display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 11px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+  color: #FCD34D; background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+}
+.wp-tab-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+  box-shadow: 0 0 6px var(--accent); flex-shrink: 0;
+}
+.wp-name-card {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 12px; border-radius: 11px;
+  background: var(--surface1); border: 1px solid var(--border);
+}
+.wp-name-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.queue-row.wp-locked {
+  opacity: 0.72; cursor: default;
+}
+.queue-row.wp-locked:hover {
+  background: transparent;
+}
+.seek-slider:disabled {
+  opacity: 0.45; cursor: not-allowed;
+}

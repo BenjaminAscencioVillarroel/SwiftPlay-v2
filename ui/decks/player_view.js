@@ -126,14 +126,16 @@ export function renderPlayerView(state, animate) {
 
     return `
       <div class="player-shell ${animate ? "music-anim" : ""}">
-        <div style="height:44px;padding:0 18px;display:flex;align-items:center;justify-content:space-between;flex-shrink:0">
-          <button class="subtab-pill" data-action="minimize-music" title="Minimizar reproductor [R]">← Volver [R]</button>
-          <span class="dc-status-pill" id="music-status-pill">${esc(statusLabel)}</span>
-        </div>
         <div class="music-stage-split">
           <div class="music-cover-panel" style="--cover-tint:${esc(track.bg || "#2B1835")}">
             <div class="music-ambient-bg">
               ${track.thumbUrl ? `<img class="music-ambient-img" src="${esc(track.thumbUrl)}" alt="" aria-hidden="true" onerror="this.remove()" />` : ""}
+            </div>
+            <div class="music-cover-top">
+              <button type="button" class="music-back-arrow" data-action="minimize-music" aria-label="Volver [R]" title="Minimizar reproductor [R]">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+              </button>
+              <span class="dc-status-pill music-status-float" id="music-status-pill">${esc(statusLabel)}</span>
             </div>
             <div class="vol-hud" id="music-vol-hud"></div>
             <div class="music-cover-content">

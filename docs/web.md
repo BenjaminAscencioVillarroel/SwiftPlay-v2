@@ -12,7 +12,7 @@ Documentación técnica del navegador integrado de 3 pestañas, favoritos, histo
 | Árbitro Win32 | [`src-tauri/src/core/webview_host.rs`](../src-tauri/src/core/webview_host.rs) | `sync_zorder_for_app` / `ensure_child_zorder` (Z-order `WRY_WEBVIEW`) y `set_webview_memory_low`. |
 | Árbitro UI | [`ui/core/overlay_manager.js`](../ui/core/overlay_manager.js) | Decide cuándo mostrar/ocultar `discord`, `gemini` y `web` garantizando que nunca quede una pestaña montada visible encima de otra o sobre la vista home (`isMounted` vs `isActiveMounted`). |
 | Controlador UI | [`ui/modules/web/controller.js`](../ui/modules/web/controller.js) | `createWebTab`, `createWebController`, registro `"web"` en `overlayManager`, resolución de URL/Google Search, favoritos, historial (máximo 15 entradas) y acciones `web-*`. |
-| Vista HTML | [`ui/modules/web/view.js`](../ui/modules/web/view.js) | `renderWeb(state)` (barra superior de 3 pestañas, home con buscador, favoritos horizontales y contenedor `#web-host-slot`). |
+| Vista HTML | [`ui/modules/web/view.js`](../ui/modules/web/view.js) | `renderWeb(state, animate)` (barra superior de 3 pestañas, home con animaciones escalonadas `.cascade-item` para buscador/favoritos/pestañas en pausa y contenedor `#web-host-slot`). |
 | Listeners globales | [`ui/app.js`](../ui/app.js) | Escucha los eventos Tauri `web-loading`, `web-nav` y `web-meta` y delega clics `web-*` a `webCtrl.handleWebAction(...)`. |
 
 ---

@@ -409,6 +409,7 @@ fn app_log(module: String, msg: String) {
 fn get_app_build_info() -> serde_json::Value {
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "sha": env!("SP_GIT_SHA"),
         "build_tag": env!("SP_BUILD_TAG"),
         "branch": env!("SP_GIT_BRANCH"),
     })
@@ -934,8 +935,10 @@ struct UpdateReadyInfo {
 struct UpdateBuildStatus {
     building: bool,
     phase: String,
+    origin: String,
     pct: u8,
     ready: bool,
+    up_to_date: bool,
     error: String,
 }
 
@@ -945,8 +948,10 @@ fn update_build_state() -> &'static Mutex<UpdateBuildStatus> {
         Mutex::new(UpdateBuildStatus {
             building: false,
             phase: String::new(),
+            origin: String::new(),
             pct: 0,
             ready: false,
+            up_to_date: false,
             error: String::new(),
         })
     })
@@ -984,6 +989,61 @@ fn find_project_root_for_build() -> Option<PathBuf> {
     None
 }
 
+fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(PRIME);
+    }
+    h
+}
+
+fn collect_hash_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for ent in entries.flatten() {
+        let p = ent.path();
+        if p.is_dir() {
+            collect_hash_files(root, &p, out);
+        } else if p.is_file() {
+            if let Ok(rel) = p.strip_prefix(root) {
+                let norm = rel.to_string_lossy().replace('\\', "/");
+                out.push((norm, p));
+            }
+        }
+    }
+}
+
+fn compute_source_tree_hash(repo_root: &std::path::Path) -> String {
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    collect_hash_files(repo_root, &repo_root.join("ui"), &mut files);
+    collect_hash_files(repo_root, &repo_root.join("src-tauri").join("src"), &mut files);
+    for rel in [
+        "src-tauri/Cargo.toml",
+        "src-tauri/tauri.conf.json",
+        "src-tauri/build.rs",
+    ] {
+        let p = repo_root.join(rel);
+        if p.is_file() {
+            files.push((rel.to_string(), p));
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.dedup_by(|a, b| a.0 == b.0);
+
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (rel, path) in files {
+        h = fnv1a_update(h, rel.as_bytes());
+        h = fnv1a_update(h, &[0]);
+        if let Ok(bytes) = fs::read(&path) {
+            h = fnv1a_update(h, &bytes);
+        }
+        h = fnv1a_update(h, &[0xff]);
+    }
+    format!("{h:016x}")
+}
+
 fn resolve_cargo_bin() -> PathBuf {
     if let Some(home) = std::env::var_os("USERPROFILE") {
         let candidate = PathBuf::from(home).join(".cargo").join("bin").join("cargo.exe");
@@ -1002,8 +1062,10 @@ fn get_update_build_status() -> UpdateBuildStatus {
         .unwrap_or(UpdateBuildStatus {
             building: false,
             phase: String::new(),
+            origin: String::new(),
             pct: 0,
             ready: false,
+            up_to_date: false,
             error: String::new(),
         });
     if !st.building {
@@ -1012,6 +1074,9 @@ fn get_update_build_status() -> UpdateBuildStatus {
                 if dir.join("swiftplay-v2.next.exe").exists() {
                     st.ready = true;
                     st.pct = 100;
+                    if st.origin.is_empty() {
+                        st.origin = "local".to_string();
+                    }
                     if st.phase.is_empty() {
                         st.phase = "Actualización lista".to_string();
                     }
@@ -1042,31 +1107,104 @@ fn start_background_update(app: AppHandle) -> Result<bool, String> {
         &app,
         UpdateBuildStatus {
             building: true,
-            phase: "Preparando compilación...".to_string(),
+            phase: "Comprobando cambios...".to_string(),
+            origin: "checking".to_string(),
             pct: 5,
             ready: false,
+            up_to_date: false,
             error: String::new(),
         },
     );
 
     thread::spawn(move || {
+        let compiled_sha = env!("SP_GIT_SHA").trim();
+        let compiled_hash = env!("SP_SOURCE_HASH").trim();
+        let current_hash_before = compute_source_tree_hash(&repo);
+        let mut origin = "local".to_string();
         if repo.join(".git").exists() {
+            let head_before = run_git_cmd(&repo, &["rev-parse", "--short", "HEAD"])
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default();
             let is_dirty = run_git_cmd(&repo, &["status", "--porcelain"])
                 .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
                 .unwrap_or(false);
-            if !is_dirty {
+            if is_dirty {
+                if current_hash_before == compiled_hash {
+                    emit_build_status(
+                        &app,
+                        UpdateBuildStatus {
+                            building: false,
+                            phase: "Sin cambios".to_string(),
+                            origin: "none".to_string(),
+                            pct: 100,
+                            ready: false,
+                            up_to_date: true,
+                            error: String::new(),
+                        },
+                    );
+                    return;
+                }
+                origin = "local".to_string();
+            } else {
                 emit_build_status(
                     &app,
                     UpdateBuildStatus {
                         building: true,
-                        phase: "Descargando cambios de GitHub...".to_string(),
-                        pct: 12,
+                        phase: "Comprobando Git...".to_string(),
+                        origin: "checking".to_string(),
+                        pct: 10,
                         ready: false,
+                        up_to_date: false,
                         error: String::new(),
                     },
                 );
                 let _ = run_git_cmd(&repo, &["pull", "--ff-only"]);
+                let head_after = run_git_cmd(&repo, &["rev-parse", "--short", "HEAD"])
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default();
+                let current_hash_after = compute_source_tree_hash(&repo);
+                if !head_after.is_empty() && head_after != head_before {
+                    origin = "git".to_string();
+                } else if current_hash_after != compiled_hash
+                    || (!head_after.is_empty() && head_after != compiled_sha)
+                {
+                    origin = "local".to_string();
+                } else {
+                    if let Ok(mut cache) = git_update_cache().lock() {
+                        cache.remote_ahead = false;
+                        cache.last_check = Some(Instant::now());
+                    }
+                    emit_build_status(
+                        &app,
+                        UpdateBuildStatus {
+                            building: false,
+                            phase: "Sin cambios".to_string(),
+                            origin: "none".to_string(),
+                            pct: 100,
+                            ready: false,
+                            up_to_date: true,
+                            error: String::new(),
+                        },
+                    );
+                    return;
+                }
             }
+        } else if current_hash_before == compiled_hash {
+            emit_build_status(
+                &app,
+                UpdateBuildStatus {
+                    building: false,
+                    phase: "Sin cambios".to_string(),
+                    origin: "none".to_string(),
+                    pct: 100,
+                    ready: false,
+                    up_to_date: true,
+                    error: String::new(),
+                },
+            );
+            return;
         }
 
         let target_dir = app_data_dir()
@@ -1106,8 +1244,10 @@ fn start_background_update(app: AppHandle) -> Result<bool, String> {
             UpdateBuildStatus {
                 building: true,
                 phase: "Compilando SwiftPlay v2...".to_string(),
+                origin: origin.clone(),
                 pct: 18,
                 ready: false,
+                up_to_date: false,
                 error: String::new(),
             },
         );
@@ -1120,8 +1260,10 @@ fn start_background_update(app: AppHandle) -> Result<bool, String> {
                     UpdateBuildStatus {
                         building: false,
                         phase: "Error al iniciar compilación".to_string(),
+                        origin: origin.clone(),
                         pct: 0,
                         ready: false,
+                        up_to_date: false,
                         error: format!("No se pudo ejecutar cargo: {e}"),
                     },
                 );
@@ -1170,8 +1312,10 @@ fn start_background_update(app: AppHandle) -> Result<bool, String> {
                             UpdateBuildStatus {
                                 building: true,
                                 phase: ph,
+                                origin: origin.clone(),
                                 pct: p,
                                 ready: false,
+                                up_to_date: false,
                                 error: String::new(),
                             },
                         );
@@ -1188,8 +1332,10 @@ fn start_background_update(app: AppHandle) -> Result<bool, String> {
                     UpdateBuildStatus {
                         building: false,
                         phase: "Error compilando".to_string(),
+                        origin: origin.clone(),
                         pct: 0,
                         ready: false,
+                        up_to_date: false,
                         error: format!("Error esperando compilación: {e}"),
                     },
                 );
@@ -1203,8 +1349,10 @@ fn start_background_update(app: AppHandle) -> Result<bool, String> {
                 UpdateBuildStatus {
                     building: false,
                     phase: "Falló la compilación".to_string(),
+                    origin: origin.clone(),
                     pct: 0,
                     ready: false,
+                    up_to_date: false,
                     error: if last_err_line.is_empty() {
                         "Error al compilar SwiftPlay v2.".to_string()
                     } else {
@@ -1222,8 +1370,10 @@ fn start_background_update(app: AppHandle) -> Result<bool, String> {
                 UpdateBuildStatus {
                     building: false,
                     phase: "Binario no encontrado".to_string(),
+                    origin: origin.clone(),
                     pct: 0,
                     ready: false,
+                    up_to_date: false,
                     error: "No se encontró el ejecutable compilado.".to_string(),
                 },
             );
@@ -1235,8 +1385,10 @@ fn start_background_update(app: AppHandle) -> Result<bool, String> {
             UpdateBuildStatus {
                 building: true,
                 phase: "Preparando actualización...".to_string(),
+                origin: origin.clone(),
                 pct: 96,
                 ready: false,
+                up_to_date: false,
                 error: String::new(),
             },
         );
@@ -1248,8 +1400,10 @@ fn start_background_update(app: AppHandle) -> Result<bool, String> {
                 UpdateBuildStatus {
                     building: false,
                     phase: "Error al copiar binario".to_string(),
+                    origin: origin.clone(),
                     pct: 0,
                     ready: false,
+                    up_to_date: false,
                     error: format!("No se pudo preparar swiftplay-v2.next.exe: {e}"),
                 },
             );
@@ -1271,8 +1425,10 @@ fn start_background_update(app: AppHandle) -> Result<bool, String> {
             UpdateBuildStatus {
                 building: false,
                 phase: "Actualización lista".to_string(),
+                origin,
                 pct: 100,
                 ready: true,
+                up_to_date: false,
                 error: String::new(),
             },
         );
@@ -1435,7 +1591,7 @@ fn check_update_ready() -> UpdateReadyInfo {
 }
 
 #[tauri::command]
-fn trigger_update_restart(app: AppHandle) -> Result<(), String> {
+fn trigger_update_restart(app: AppHandle, quick_relaunch: Option<bool>) -> Result<(), String> {
     if let Some(pf) = port_file_path() {
         let _ = fs::remove_file(pf);
     }
@@ -1445,28 +1601,41 @@ fn trigger_update_restart(app: AppHandle) -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        if let Some(dir) = exe.parent() {
-            let next_exe = dir.join("swiftplay-v2.next.exe");
-            if next_exe.exists() {
-                let exe_s = exe.to_string_lossy().replace('\'', "''");
-                let next_s = next_exe.to_string_lossy().replace('\'', "''");
-                let pid = std::process::id();
-                let ps = format!(
-                    "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; \
-                    if ($p) {{ $p.WaitForExit(4000) | Out-Null }}; \
-                    Start-Sleep -Milliseconds 180; \
-                    if (Test-Path -LiteralPath '{next_s}') {{ Move-Item -Force -LiteralPath '{next_s}' -Destination '{exe_s}' }}; \
-                    Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue; \
-                    Start-Process -FilePath '{exe_s}'"
-                );
-                let _ = Command::new("powershell.exe")
-                    .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
-                app.exit(0);
-                return Ok(());
-            }
+        let next_exe = exe
+            .parent()
+            .map(|dir| dir.join("swiftplay-v2.next.exe"))
+            .filter(|p| p.exists());
+        if next_exe.is_some() || quick_relaunch.unwrap_or(false) {
+            shutdown_toast_worker();
+            core::hotkeys::shutdown_hotkeys();
+            webviews::discord::close_discord(&app);
+            webviews::gemini::close_gemini(&app);
+            webviews::browser::close_web(&app);
+            social::watchparty::shutdown_watchparty();
+            let exe_s = exe.to_string_lossy().replace('\'', "''");
+            let move_step = match next_exe {
+                Some(ref p) => {
+                    let next_s = p.to_string_lossy().replace('\'', "''");
+                    format!("if (Test-Path -LiteralPath '{next_s}') {{ Move-Item -Force -LiteralPath '{next_s}' -Destination '{exe_s}' }}; ")
+                }
+                None => String::new(),
+            };
+            let pid = std::process::id();
+            let ps = format!(
+                "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; \
+                if ($p) {{ $p.WaitForExit(4000) | Out-Null }}; \
+                Start-Sleep -Milliseconds 180; \
+                {move_step}\
+                Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue; \
+                Start-Process -FilePath '{exe_s}'"
+            );
+            let _ = Command::new("powershell.exe")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            app.exit(0);
+            return Ok(());
         }
 
         let mut repo_root = exe.parent().map(|p| p.to_path_buf());
@@ -1785,5 +1954,11 @@ mod tests {
             remove_toast_worker("sp_test_unit");
             shutdown_toast_worker();
         }
+    }
+
+    #[test]
+    fn test_source_tree_hash_matches_build_rs() {
+        let root = find_project_root_for_build().expect("project root");
+        assert_eq!(compute_source_tree_hash(&root), env!("SP_SOURCE_HASH"));
     }
 }

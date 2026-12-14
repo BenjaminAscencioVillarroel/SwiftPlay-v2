@@ -19,8 +19,29 @@ export function cardAnimClass(animate) {
   return animate ? "cascade-item" : "";
 }
 
-export function winControlsHtml() {
+export function winControlsHtml(opts = {}) {
+  const includeUpdate = Boolean(opts && opts.includeUpdate);
+  let updateBtnHtml = "";
+  if (includeUpdate) {
+    const building = Boolean(opts.updateBuilding);
+    const ready = Boolean(opts.updateReady);
+    const source = String(opts.updateSource || "");
+    const progress = Number(opts.updateProgress || 0);
+    const phase = String(opts.updatePhase || "Compilando...");
+    const cls = building ? "is-building" : ready ? "update-ready" : "";
+    const ttl = building
+      ? `${phase} (${progress}%)`
+      : ready
+        ? (source === "git"
+          ? "Nuevos cambios en GitHub · Haz clic para actualizar en 2do plano"
+          : "Actualización lista · Haz clic para reiniciar")
+        : "Compilar actualización en segundo plano";
+    updateBtnHtml = `<button class="win-btn win-update-btn ${cls}" data-action="update-restart" aria-label="Actualizar y reiniciar" title="${esc(ttl)}">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+    </button>`;
+  }
   return `<div class="win-controls">
+    ${updateBtnHtml}
     <button class="win-btn" data-win="min" title="Minimizar">—</button>
     <button class="win-btn" data-win="max" title="Maximizar o restaurar">▢</button>
     <button class="win-btn close" data-win="close" title="Cerrar">✕</button>

@@ -48,6 +48,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_anim_scale() -> f64 {
+    1.33
+}
+
+fn default_anim_scale_music() -> f64 {
+    0.80
+}
+
 fn wp_entropy_u64() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     let nanos = SystemTime::now()
@@ -185,6 +193,10 @@ pub struct PersistedState {
     pub use_custom_theme: bool,
     pub custom_base: String,
     pub custom_accent: String,
+    #[serde(default = "default_anim_scale")]
+    pub anim_scale: f64,
+    #[serde(default = "default_anim_scale_music")]
+    pub anim_scale_music: f64,
     pub volume: u8,
     pub muted: bool,
     pub music_volume: u8,
@@ -227,6 +239,8 @@ impl Default for PersistedState {
             use_custom_theme: false,
             custom_base: "#0E1015".to_string(),
             custom_accent: "#38B593".to_string(),
+            anim_scale: default_anim_scale(),
+            anim_scale_music: default_anim_scale_music(),
             volume: 75,
             muted: false,
             music_volume: 75,
@@ -271,6 +285,14 @@ pub fn state_file_path() -> Result<PathBuf, String> {
 }
 
 fn sanitize_state(mut st: PersistedState) -> PersistedState {
+    if !st.anim_scale.is_finite() {
+        st.anim_scale = default_anim_scale();
+    }
+    st.anim_scale = st.anim_scale.clamp(0.0, 3.5);
+    if !st.anim_scale_music.is_finite() {
+        st.anim_scale_music = default_anim_scale_music();
+    }
+    st.anim_scale_music = st.anim_scale_music.clamp(0.0, 3.5);
     st.volume = st.volume.min(100);
     st.notify_sound_volume = st.notify_sound_volume.min(100);
     st.pip_width = st.pip_width.clamp(220, 1400);

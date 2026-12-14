@@ -1,0 +1,100 @@
+:root {
+  --base: #0E1015;
+  --surface1: #161A22;
+  --surface2: #1E2430;
+  --hover-bg: #262E3D;
+  --active-bg: #21322F;
+  --accent: #38B593;
+  --text: #F1F3F6;
+  --muted: #98A3B3;
+  --border: #252C38;
+  --yt: #FF0033;
+  --ytm: #FF2E54;
+  --tw: #9146FF;
+  --kick: #53FC18;
+  --dc: #5865F2;
+  --wp: #38B593;
+  --chat: #38B593;
+  --danger: #D84C4C;
+  --live: #EF4444;
+  --talk: #4ADE80;
+  --anim-scale: 1.3333;
+  --anim-scale-music: 0.80;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+  width: 100%; height: 100%; overflow: hidden;
+  background: var(--base); color: var(--text);
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  user-select: none; -webkit-user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+*:focus { outline: none; }
+input[type="text"], input[type="search"], textarea, [contenteditable="true"],
+.yt-desc-box, .yt-comment-text, .dc-msg-text, .live-chat-line, .ytm-lyrics-plain {
+  user-select: text; -webkit-user-select: text;
+}
+[data-svc="youtube"], [data-open-kind="video"], [data-open-kind="youtube"], .svc-youtube {
+  --svc-color: #FF0033; --svc-fg: #FFFFFF;
+}
+[data-svc="twitch"], [data-open-kind="twitch"], .svc-twitch {
+  --svc-color: #9146FF; --svc-fg: #FFFFFF;
+}
+[data-svc="kick"], [data-open-kind="kick"], .svc-kick {
+  --svc-color: #53FC18; --svc-fg: #0B0C0E;
+}
+[data-svc="music"], [data-open-kind="music"], .svc-music {
+  --svc-color: #FF2E54; --svc-fg: #FFFFFF;
+}
+button, input { font-family: inherit; color: inherit; }
+button { background: none; border: none; cursor: pointer; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--surface2); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--hover-bg); }
+
+@keyframes fadeSlideIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes coverZoomIn {
+  from { transform: scale(0.96); }
+  to { transform: scale(1); }
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+.cascade-item {
+  animation: fadeSlideIn calc(260ms * var(--anim-scale)) cubic-bezier(0.22, 1, 0.36, 1) calc(var(--delay, 0ms) * var(--anim-scale)) both;
+}
+#content-area.is-ytmusic .cascade-item {
+  animation-duration: calc(260ms * var(--anim-scale-music));
+  animation-delay: calc(var(--delay, 0ms) * var(--anim-scale-music));
+}
+body.no-anim *, body.no-anim *::before, body.no-anim *::after {
+  animation-duration: 0.001ms !important;
+  animation-delay: 0ms !important;
+  transition-duration: 0.001ms !important;
+}
+body.no-anim-music #content-area.is-ytmusic .cascade-item,
+body.no-anim-music .player-shell.music-anim,
+body.no-anim-music .music-big-cover.cover-enter,
+body.no-anim-music .anim-preview-chip.is-music-preview {
+  animation-duration: 0.001ms !important;
+  animation-delay: 0ms !important;
+}
+body.no-anim-general #content-area:not(.is-ytmusic) .cascade-item,
+body.no-anim-general .sp-toast,
+body.no-anim-general .rail-update-pill,
+body.no-anim-general .settings-tab-panel,
+body.no-anim-general .anim-preview-chip:not(.is-music-preview) {
+  animation-duration: 0.001ms !important;
+  animation-delay: 0ms !important;
+}
+
+#app {
+  display: flex; width: 100vw; height: 100vh; background: var(--base);
+  transition: background 180ms ease;
+}
+

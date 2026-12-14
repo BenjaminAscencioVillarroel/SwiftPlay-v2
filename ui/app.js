@@ -10,6 +10,8 @@ import { normalizeLiveItem, createLiveFeedsController } from "./modules/live/fee
 import { createYoutubeFeedController } from "./modules/youtube/video_feed.js";
 import { createDiscordController } from "./modules/discord/controller.js";
 import { createGeminiController } from "./modules/gemini/controller.js";
+import { platIdToTicketArea, formatNowTicketStamp, createTicketsController } from "./modules/tickets/controller.js";
+import { buildModifierPrefix, formatCapturedKey, formatCapturedMouse, createSettingsController } from "./modules/settings/controller.js";
 
 (function () {
   const SP = window.SP;
@@ -44,6 +46,9 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     useCustomTheme: false,
     customBase: "#0E1015",
     customAccent: "#38B593",
+    animScale: 1.33,
+    animScaleMusic: 0.80,
+    settingsTab: "appearance",
     platform: "youtube",
     subtab: "Inicio",
     pages: { youtube: 0, twitch: 0, kick: 0 },
@@ -67,6 +72,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     playerOpen: false,
     playerKind: "video",
     appBuildTag: "v0.1.0",
+    appBuildSha: "",
     appBuildBranch: "",
     playerLoading: false,
     discordTheater: false,
@@ -166,6 +172,9 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     updateBuilding: false,
     updateProgress: 0,
     updatePhase: "",
+    updateOrigin: "",
+    updateUpToDate: false,
+    updateUpToDateUntil: 0,
     updateError: "",
     musicAutoRetryCount: 0,
     ticketsLastPlat: "General",
@@ -175,6 +184,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       error: "",
       filePath: "SwiftPlay-v2/TICKETS.md",
       authorName: "",
+      contributors: [],
       remoteSynced: false,
       remoteStatus: "Listo · pulsa Sincronizar para traer tickets del equipo",
       items: [],
@@ -188,6 +198,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
         kind: "bug",
         platform: "General",
         priority: "normal",
+        assignee: "",
       },
     },
     watchparty: {
@@ -444,6 +455,8 @@ import { createGeminiController } from "./modules/gemini/controller.js";
           use_custom_theme: state.useCustomTheme,
           custom_base: state.customBase,
           custom_accent: state.customAccent,
+          anim_scale: Number.isFinite(Number(state.animScale)) ? Number(state.animScale) : 1.33,
+          anim_scale_music: Number.isFinite(Number(state.animScaleMusic)) ? Number(state.animScaleMusic) : 0.80,
           volume: state.volume,
           muted: state.muted,
           music_volume: state.musicVolume,
@@ -2477,6 +2490,19 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     r.setProperty("--text", c.text);
     r.setProperty("--muted", c.muted);
     r.setProperty("--accent", c.accent);
+    const scale = Number.isFinite(Number(state.animScale))
+      ? Math.max(0, Math.min(3.5, Number(state.animScale)))
+      : 1.33;
+    const scaleMusic = Number.isFinite(Number(state.animScaleMusic))
+      ? Math.max(0, Math.min(3.5, Number(state.animScaleMusic)))
+      : 0.80;
+    r.setProperty("--anim-scale", String(scale));
+    r.setProperty("--anim-scale-music", String(scaleMusic));
+    if (document.body) {
+      document.body.classList.toggle("no-anim", scale <= 0.01 && scaleMusic <= 0.01);
+      document.body.classList.toggle("no-anim-general", scale <= 0.01);
+      document.body.classList.toggle("no-anim-music", scaleMusic <= 0.01);
+    }
     syncBrandIconsToWindows(c);
   }
 
@@ -2524,106 +2550,17 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     return !state.disabledServices || !state.disabledServices.has(id);
   }
 
-  function platIdToTicketArea(id) {
-    const map = {
-      youtube: "YouTube",
-      ytmusic: "YT Music",
-      kick: "Kick",
-      twitch: "Twitch",
-      discord: "Discord",
-      gemini: "Gemini",
-      web: "Web",
-      watchparty: "WatchParty",
-    };
-    return map[id] || "General";
-  }
-
-  async function ensureTicketsLoaded(force = false, syncRemote = false) {
-    if (state.tickets.loading || (state.tickets.loaded && !force && !syncRemote)) return;
-    state.tickets.loading = true;
-    state.tickets.error = "";
-    if (state.platform === "tickets" && !state.playerOpen) {
-      renderContent(false);
-    }
-    try {
-      const res = await tauriInvoke(syncRemote ? "tickets_sync" : "tickets_list");
-      if (res) {
-        if (res.file_path) state.tickets.filePath = res.file_path;
-        if (res.author_name) state.tickets.authorName = res.author_name;
-        if (typeof res.remote_synced === "boolean") state.tickets.remoteSynced = res.remote_synced;
-        if (res.remote_status) state.tickets.remoteStatus = res.remote_status;
-        if (Array.isArray(res.items)) state.tickets.items = res.items;
-      }
-      state.tickets.loaded = true;
-    } catch (err) {
-      state.tickets.error = String(err || "No se pudieron cargar los tickets.");
-    } finally {
-      state.tickets.loading = false;
-      renderRail();
-      if (state.platform === "tickets" && !state.playerOpen) {
-        renderTopBar();
-        renderContent(false);
-      }
-    }
-  }
-
-  async function persistTicketsList(nextItems, deletedIds = []) {
-    state.tickets.error = "";
-    state.tickets.items = nextItems;
-    state.tickets.loading = true;
-    renderRail();
-    if (state.platform === "tickets" && !state.playerOpen) {
-      renderTopBar();
-      renderContent(false);
-    }
-    try {
-      const res = await tauriInvoke("tickets_save", {
-        items: nextItems,
-        deletedIds: Array.isArray(deletedIds) && deletedIds.length ? deletedIds : null,
-      });
-      if (res) {
-        if (res.file_path) state.tickets.filePath = res.file_path;
-        if (res.author_name) state.tickets.authorName = res.author_name;
-        if (typeof res.remote_synced === "boolean") state.tickets.remoteSynced = res.remote_synced;
-        if (res.remote_status) state.tickets.remoteStatus = res.remote_status;
-        state.tickets.items = Array.isArray(res.items) ? res.items : nextItems;
-      }
-      state.tickets.loaded = true;
-    } catch (err) {
-      state.tickets.error = String(err || "No se pudo guardar TICKETS.md.");
-    } finally {
-      state.tickets.loading = false;
-      renderRail();
-      if (state.platform === "tickets" && !state.playerOpen) {
-        renderTopBar();
-        renderContent(false);
-      }
-    }
-  }
-
-  function formatNowTicketStamp() {
-    const d = new Date();
-    const pad = (n) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  }
-
-  function nextTicketId(items) {
-    const rawAuthor = String((state.tickets && state.tickets.authorName) || "SP").trim();
-    const parts = rawAuthor.split(/\s+/).filter(Boolean);
-    const initials = (parts.length >= 2
-      ? `${parts[0][0]}${parts[1][0]}`
-      : rawAuthor.slice(0, 2)
-    ).toUpperCase().replace(/[^A-Z0-9]/g, "") || "SP";
-    const stamp = Math.floor(Date.now() / 1000).toString(36).toUpperCase().slice(-4);
-    const rand = Math.floor(Math.random() * 1296).toString(36).toUpperCase().padStart(2, "0");
-    let candidate = `T-${initials}-${stamp}${rand}`;
-    const used = new Set((items || []).map((t) => String(t.id || "").trim()));
-    while (used.has(candidate)) {
-      const r2 = Math.floor(Math.random() * 1296).toString(36).toUpperCase().padStart(2, "0");
-      candidate = `T-${initials}-${stamp}${r2}`;
-    }
-    return candidate;
-  }
+  const ticketsCtrl = createTicketsController({
+    state,
+    renderRail,
+    renderTopBar,
+    renderContent,
+  });
+  const {
+    nextTicketId,
+    ensureTicketsLoaded,
+    persistTicketsList,
+  } = ticketsCtrl;
 
   function getEnabledRotationPlatforms() {
     return SP.PLATFORMS.filter((p) => p.inRotation && isServiceEnabled(p.id)).map((p) => p.id);
@@ -3189,7 +3126,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       state.playerOpen = false;
       state.theater = false;
       document.body.classList.remove("theater");
-      return renderAll(false);
+      return renderAll(true);
     }
     if (state.playingVideo) {
       return expandMiniPipToPlayer();
@@ -3204,7 +3141,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       state.playerOpen = false;
       state.theater = false;
       document.body.classList.remove("theater");
-      return renderAll(false);
+      return renderAll(true);
     }
     if (state.playerOpen && state.playerKind !== "music") {
       snapshotOpenPlayerForAutoRestore();
@@ -3265,7 +3202,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     }, duration + 40);
   }
 
-  async function setFullscreen(want) {
+  async function setFullscreen(want, animateAfter = false) {
     const mySeq = ++fsAnimSeq;
     const wantFs = Boolean(want);
     const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -3334,7 +3271,17 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       return;
     }
     renderBottomBar();
-    renderContent(false);
+    renderContent(Boolean(animateAfter));
+  }
+
+  function formatCommitVersion(sha, tag) {
+    const cleanSha = String(sha || "").trim();
+    if (cleanSha) return cleanSha.slice(0, 7);
+    const parts = String(tag || "").split("·").map((s) => s.trim()).filter(Boolean);
+    if (parts.length >= 2 && /^[0-9a-f]{5,12}$/i.test(parts[1])) {
+      return parts[1].slice(0, 7);
+    }
+    return "dev";
   }
 
   function renderRail() {
@@ -3358,7 +3305,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       ]
         .filter(Boolean)
         .join(" ");
-      const title = enabled ? p.label : `${p.label} apagado · actívalo en la barra superior`;
+      const title = enabled ? p.label : `${p.label} apagado · actívalo en Ajustes → Servicios`;
       return `<button class="${cls}" style="--plat-color:${platCss};--alert-color:${alertCss}" data-rail="${p.id}" aria-label="${esc(title)}" aria-disabled="${enabled ? "false" : "true"}" title="${esc(title)}">
         ${SP.platformIconSvg(p.id, iconColor, 20)}
       </button>`;
@@ -3386,29 +3333,13 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       <button class="rail-btn" data-open-modal="settings" aria-label="Ajustes">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       </button>
-      <div class="rail-update-wrap">
-        <button class="rail-btn ${state.updateBuilding ? "is-building" : state.updateReady ? "update-ready" : ""}" data-action="update-restart" aria-label="Actualizar y reiniciar" title="${state.updateBuilding ? esc(`${state.updatePhase || "Compilando..."} (${state.updateProgress || 0}%)`) : state.updateReady ? (state.updateSource === "git" ? "Nuevos cambios en GitHub · Haz clic para actualizar en 2do plano" : "Actualización lista · Haz clic para reiniciar") : "Compilar actualización en segundo plano"}">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-        </button>
-        ${state.updateBuilding ? `
-          <div class="rail-build-track" title="${esc(`${state.updatePhase || "Compilando..."} (${state.updateProgress || 0}%)`)}">
-            <span class="rail-build-fill" style="width:${Math.max(4, Math.min(100, Number(state.updateProgress || 0)))}%"></span>
-          </div>
-          <span class="rail-build-pct">${Number(state.updateProgress || 0)}%</span>
-        ` : ""}
-        ${state.updateReady && !state.updateBuilding ? `
-          <button type="button" class="rail-update-pill" data-action="update-restart">
-            <span class="rail-update-dot"></span>
-            <span>${state.updateSource === "local" ? "Actualización lista · Clic para reiniciar" : "Actualización disponible · Clic para compilar"}</span>
-          </button>
-        ` : ""}
-      </div>
       <div class="rail-metrics" id="rail-metrics" title="Cargando consumo de SwiftPlay v2...">
         <div class="rail-m-row"><span>CPU</span><span class="rail-m-val" id="rm-cpu">--%</span></div>
         <div class="rail-m-row"><span>GPU</span><span class="rail-m-val" id="rm-gpu">--%</span></div>
         <div class="rail-m-row"><span>RAM</span><span class="rail-m-val" id="rm-ws">--</span></div>
         <div class="rail-m-row"><span>ASG</span><span class="rail-m-val" id="rm-priv">--</span></div>
       </div>
+      <div class="rail-version" id="rail-version" title="Commit: ${esc(state.appBuildSha || "dev")} · ${esc(state.appBuildTag || "")}${state.appBuildBranch ? ` (${esc(state.appBuildBranch)})` : ""}">${esc(formatCommitVersion(state.appBuildSha, state.appBuildTag))}</div>
     `;
     renderMetricsDom();
   }
@@ -3611,9 +3542,14 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     const isGemini = state.platform === "gemini";
     const isWeb = state.platform === "web";
 
+    const isExpandableNav = Boolean(tabs.length || (isDiscord && state.discordMounted) || (isGemini && state.geminiMounted));
     let leftControls = "";
     if (tabs.length) {
-      leftControls = `<div class="tab-group">${tabs.map((t) => `<button class="subtab-pill ${state.subtab === t ? "active" : ""}" data-subtab="${t}">${t}</button>`).join("")}</div>`;
+      leftControls = `
+        <div class="tab-group tab-group-expandable" role="tablist">
+          <span class="tab-expand-caret" aria-hidden="true">›</span>
+          ${tabs.map((t) => `<button type="button" class="subtab-pill ${state.subtab === t ? "active" : ""}" data-subtab="${t}">${t}</button>`).join("")}
+        </div>`;
     } else if (isDiscord) {
       const dcStatus = state.discordLoading
         ? "Conectando..."
@@ -3624,28 +3560,34 @@ import { createGeminiController } from "./modules/gemini/controller.js";
             : state.discordHasUnread
               ? "Activo · Mensajes nuevos"
               : "Activo · En línea";
-      leftControls = `
-        <div class="dc-top-actions">
-          <span class="dc-status-pill" id="dc-top-status-pill">${dcStatus}</span>
-          ${state.discordMounted
-            ? `<button class="subtab-pill" data-action="discord-reload" title="Recargar Discord Web">↻ Recargar</button>
-               <button class="subtab-pill" data-action="discord-hibernate" title="Cerrar WebView de Discord para volver a 0 MB sin perder tu sesión">💤 Hibernar (0 MB)</button>`
-            : `<button class="subtab-pill active" data-action="discord-open">▶ Abrir Discord</button>`}
-        </div>`;
+      leftControls = state.discordMounted
+        ? `<div class="dc-top-actions dc-actions-expandable">
+             <span class="tab-expand-caret" aria-hidden="true">›</span>
+             <span class="dc-status-pill" id="dc-top-status-pill">${dcStatus}</span>
+             <button type="button" class="subtab-pill" data-action="discord-reload" title="Recargar Discord Web">↻ Recargar</button>
+             <button type="button" class="subtab-pill" data-action="discord-hibernate" title="Cerrar WebView de Discord para volver a 0 MB sin perder tu sesión">Hibernar (0 MB)</button>
+           </div>`
+        : `<div class="dc-top-actions">
+             <span class="dc-status-pill" id="dc-top-status-pill">${dcStatus}</span>
+             <button type="button" class="subtab-pill active" data-action="discord-open">▶ Abrir Discord</button>
+           </div>`;
     } else if (isGemini) {
       const gmStatus = state.geminiLoading
         ? "Cargando..."
         : state.geminiMounted
           ? "Activo · En línea"
           : "Apagado · 0 MB";
-      leftControls = `
-        <div class="dc-top-actions">
-          <span class="dc-status-pill">${gmStatus}</span>
-          ${state.geminiMounted
-            ? `<button class="subtab-pill" data-action="gemini-reload" title="Recargar Gemini Web">↻ Recargar</button>
-               <button class="subtab-pill" data-action="gemini-hibernate" title="Cerrar Gemini Web para liberar toda su RAM (0 MB) sin perder tu sesión">✕ Cerrar (0 MB)</button>`
-            : `<button class="subtab-pill active" data-action="gemini-open">▶ Abrir Gemini</button>`}
-        </div>`;
+      leftControls = state.geminiMounted
+        ? `<div class="dc-top-actions dc-actions-expandable">
+             <span class="tab-expand-caret" aria-hidden="true">›</span>
+             <span class="dc-status-pill">${gmStatus}</span>
+             <button type="button" class="subtab-pill" data-action="gemini-reload" title="Recargar Gemini Web">↻ Recargar</button>
+             <button type="button" class="subtab-pill" data-action="gemini-hibernate" title="Cerrar Gemini Web para liberar toda su RAM (0 MB) sin perder tu sesión">Cerrar (0 MB)</button>
+           </div>`
+        : `<div class="dc-top-actions">
+             <span class="dc-status-pill">${gmStatus}</span>
+             <button type="button" class="subtab-pill active" data-action="gemini-open">▶ Abrir Gemini</button>
+           </div>`;
     } else if (isWeb) {
       const tab = activeWebTab();
       const anyMounted = anyWebMounted();
@@ -3713,36 +3655,72 @@ import { createGeminiController } from "./modules/gemini/controller.js";
            </button>
          </div>`;
 
-    bar.innerHTML = `
+    const brandChipHtml = `
       <div class="brand-chip" data-sp-drag>
         ${SP.platformIconSvg(pObj.id, pObj.color || "var(--accent)", 20)}
         <span>${pObj.label}</span>
-      </div>
-      ${leftControls}
+      </div>`;
+
+    bar.innerHTML = `
+      ${isExpandableNav ? `<div class="top-brand-nav">${brandChipHtml}${leftControls}</div>` : `${brandChipHtml}${leftControls}`}
+      <div class="drag-spacer" data-sp-drag></div>
       ${
         showSearch
-          ? `<div class="drag-spacer" data-sp-drag></div>
-             <div class="search-wrap">
+          ? `<div class="search-wrap">
                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
                <input id="top-search-input" placeholder="Buscar en ${pObj.label}... [Ctrl+L]" value="${state.searchQuery.replace(/"/g, "&quot;")}" autocomplete="off" />
                <button class="search-clear-btn" data-action="clear-search" title="Limpiar" style="display:${state.searchQuery ? "flex" : "none"}">✕</button>
                <div class="search-suggest-pop" id="search-suggest-pop"></div>
-             </div>
-             <div class="drag-spacer" data-sp-drag></div>`
-          : `<div class="drag-spacer" data-sp-drag></div>`
+             </div>`
+          : ""
       }
       <div class="top-tools" data-sp-drag>
-        <div class="svc-toggle-bar" title="Activar o apagar servicios">
-          ${SP.PLATFORMS.map((p) => {
-            const on = isServiceEnabled(p.id);
-            const clr = p.color || "var(--accent)";
-            const ttl = `${p.label}: ${on ? "Activado (clic para apagar)" : "Apagado (clic para activar)"}`;
-            return `<button type="button" class="svc-tog ${on ? "on" : "off"}" style="--svc-color:${clr}" data-toggle-svc="${p.id}" title="${esc(ttl)}" aria-label="${esc(ttl)}">${SP.platformIconSvg(p.id, on ? clr : "var(--muted)", 14)}</button>`;
-          }).join("")}
-        </div>
-        <span class="build-ver-pill" id="build-ver-pill" title="Compilación: ${esc(state.appBuildTag || "v0.1.0")}${state.appBuildBranch ? ` (${esc(state.appBuildBranch)})` : ""}">version: ${esc(state.appBuildTag || "v0.1.0")}</span>
         ${accountChipHtml}
-        ${SP.views.winControlsHtml()}
+        ${state.updateBuilding ? (() => {
+          const origLbl = state.updateOrigin === "git"
+            ? "Desde Git"
+            : state.updateOrigin === "local"
+              ? "Cambios locales"
+              : state.updateOrigin === "checking"
+                ? "Comprobando..."
+                : "Compilando";
+          const origCls = state.updateOrigin === "git"
+            ? "origin-git"
+            : state.updateOrigin === "local"
+              ? "origin-local"
+              : "";
+          const pct = Math.max(4, Math.min(100, Number(state.updateProgress || 0)));
+          return `
+            <button type="button" class="top-update-status is-building ${origCls}" data-action="update-restart" title="${esc(`${origLbl} · ${state.updatePhase || "Compilando..."} (${Number(state.updateProgress || 0)}%)`)}">
+              <span class="top-update-tag">${esc(origLbl)}</span>
+              <span class="top-update-pct">${Number(state.updateProgress || 0)}%</span>
+              <span class="top-update-bar"><i style="width:${pct}%"></i></span>
+            </button>`;
+        })() : state.updateUpToDate ? `
+          <button type="button" class="top-update-status is-uptodate" data-action="update-restart" title="Sin cambios · Pulsa de nuevo antes de 5s si quieres reiniciar la app igualmente">✓ Sin cambios</button>
+        ` : state.updateReady ? (() => {
+          const isLocalReady = state.updateSource === "local";
+          const readyLabel = isLocalReady
+            ? (state.updateOrigin === "git" ? "Reiniciar · Git" : "Reiniciar · Local")
+            : "Actualizar · Git";
+          const readyTitle = isLocalReady
+            ? "Actualización lista · Clic para reiniciar"
+            : "Cambios en GitHub · Clic para compilar";
+          const origCls = state.updateOrigin === "git" || !isLocalReady ? "origin-git" : "origin-local";
+          return `
+            <button type="button" class="top-update-status is-ready ${origCls}" data-action="update-restart" title="${readyTitle}">
+              <span class="rail-update-dot"></span>
+              <span>${readyLabel}</span>
+            </button>`;
+        })() : ""}
+        ${SP.views.winControlsHtml({
+          includeUpdate: true,
+          updateBuilding: state.updateBuilding,
+          updateReady: state.updateReady,
+          updateSource: state.updateSource,
+          updateProgress: state.updateProgress,
+          updatePhase: state.updatePhase,
+        })}
       </div>
     `;
 
@@ -3928,7 +3906,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     } else if (state.platform === "gemini") {
       area.innerHTML = safeRender("Gemini", () => SP.views.renderGemini(state), "gemini-reload");
     } else if (state.platform === "web") {
-      area.innerHTML = safeRender("Web", () => SP.views.renderWeb(state), "web-home");
+      area.innerHTML = safeRender("Web", () => SP.views.renderWeb(state, animate), "web-home");
     } else if (state.platform === "tickets") {
       area.innerHTML = safeRender("Tickets", () => SP.views.renderTickets(state), "tickets-reload");
     } else {
@@ -4028,6 +4006,25 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     const r = ev && ev.reason;
     dcUiTrace(`PROMISE_ERR: ${r && r.message ? r.message : String(r || "")}`);
   });
+
+  const settingsCtrl = createSettingsController({
+    state,
+    overlayManager,
+    DEFAULT_GLOBAL_HOTKEYS,
+    HOTKEY_SLOTS,
+    getWpLocalDisplayName,
+    isServiceEnabled,
+    applyTheme,
+    renderRail,
+    renderAll,
+    scheduleSaveState,
+    autoConnectDiscordBackground: () => autoConnectDiscordBackground(),
+  });
+  const {
+    applyGlobalHotkeysToBackend,
+    renderModal,
+    syncDiscordNotifyCfgToBackend,
+  } = settingsCtrl;
 
   const discordCtrl = createDiscordController({
     state,
@@ -4152,25 +4149,43 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       }
     });
 
+    let updateUpToDateTimer = null;
+
     evApi.listen("update-build-progress", (ev) => {
       const p = ev && ev.payload;
       if (!p) return;
       state.updateBuilding = Boolean(p.building);
       state.updateProgress = Number(p.pct || 0);
       state.updatePhase = String(p.phase || "");
+      state.updateOrigin = String(p.origin || "");
+      state.updateUpToDate = Boolean(p.up_to_date);
       state.updateError = String(p.error || "");
-      if (p.ready) {
+      clearTimeout(updateUpToDateTimer);
+      if (state.updateUpToDate) {
+        state.updateUpToDateUntil = Date.now() + 5000;
+        updateUpToDateTimer = setTimeout(() => {
+          state.updateUpToDate = false;
+          state.updateUpToDateUntil = 0;
+          if (!state.updateBuilding && !state.updateReady) state.updateOrigin = "";
+          renderTopBar();
+        }, 5000);
+      } else {
+        state.updateUpToDateUntil = 0;
+      }
+      if (!state.updateUpToDate && p.ready) {
         state.updateReady = true;
         state.updateSource = "local";
+        state.updateUpToDate = false;
         playSoftChime();
+        const readyOrigin = state.updateOrigin === "git" ? "desde Git" : "con cambios locales";
         tauriInvoke("send_native_notification", {
           title: "Actualización lista",
-          body: "La compilación terminó. Haz clic en ↺ en la barra izquierda para reiniciar.",
+          body: `Compilación ${readyOrigin} terminada. Haz clic en ↺ en la barra superior para reiniciar.`,
         }).catch(() => {});
       } else if (p.error) {
         showWpToast(`Error al compilar: ${p.error}`);
       }
-      renderRail();
+      renderTopBar();
     });
 
     evApi.listen("wp-status", (ev) => {
@@ -4378,365 +4393,6 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     });
   }
 
-  function applyGlobalHotkeysToBackend() {
-    tauriInvoke("update_global_hotkeys", { cfg: state.globalHotkeys }).catch(() => {});
-  }
-
-  function buildModifierPrefix(e) {
-    const parts = [];
-    if (e.ctrlKey) parts.push("Ctrl");
-    if (e.altKey) parts.push("Alt");
-    if (e.shiftKey) parts.push("Shift");
-    if (e.metaKey) parts.push("Win");
-    return parts;
-  }
-
-  function formatCapturedKey(e) {
-    const k = e.key;
-    const modOnly = ["Control", "Shift", "Alt", "Meta", "AltGraph"].includes(k);
-    if (modOnly) return "";
-    const parts = buildModifierPrefix(e);
-    let mainKey = "";
-    const code = e.code || "";
-    if (code.startsWith("Numpad") && /^Numpad[0-9]$/.test(code)) {
-      mainKey = code;
-    } else if (/^F([1-9]|1[0-9]|2[0-4])$/i.test(k)) {
-      mainKey = k.toUpperCase();
-    } else if (/^[a-z0-9]$/i.test(k)) {
-      mainKey = k.toUpperCase();
-    } else if (k === " ") {
-      mainKey = "Space";
-    } else if (["Insert", "Delete", "Home", "End", "PageUp", "PageDown", "Pause", "Tab"].includes(k)) {
-      mainKey = k;
-    } else if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(k)) {
-      mainKey = k.replace("Arrow", "");
-    } else if (k === "MediaPlayPause") {
-      mainKey = "MediaPlayPause";
-    } else if (k === "MediaTrackNext") {
-      mainKey = "MediaNext";
-    } else if (k === "MediaTrackPrevious") {
-      mainKey = "MediaPrev";
-    }
-    if (!mainKey) return "";
-    return [...parts, mainKey].join("+");
-  }
-
-  function formatCapturedMouse(e) {
-    const btnMap = { 1: "Mouse3", 3: "Mouse4", 4: "Mouse5" };
-    const mb = btnMap[e.button];
-    if (!mb) return "";
-    return [...buildModifierPrefix(e), mb].join("+");
-  }
-
-  function renderModal() {
-    const backdrop = document.getElementById("modal-backdrop");
-    const box = document.getElementById("modal-box");
-    backdrop.classList.toggle("open", Boolean(state.modal));
-    syncDiscordOverlay(false);
-    if (!state.modal) {
-      state.recordingHotkey = null;
-      return;
-    }
-
-    if (state.modal === "web-history") {
-      const hist = Array.isArray(state.webHistory) ? state.webHistory.slice(0, 15) : [];
-      const hostOf = (rawUrl) => {
-        try { return new URL(rawUrl).hostname.replace(/^www\./i, ""); } catch { return rawUrl || ""; }
-      };
-      box.innerHTML = `
-        <div class="modal-head">
-          <span>Historial web (${hist.length}/15)</span>
-          <div style="display:flex;gap:8px;align-items:center">
-            ${hist.length ? `<button class="subtab-pill" type="button" data-action="web-clear-history" style="color:#FF6B81">🗑 Borrar todo</button>` : ""}
-            <button class="subtab-pill" data-close-modal="1">Cerrar</button>
-          </div>
-        </div>
-        ${hist.length
-          ? `<div class="web-hist-modal-list">
-              ${hist.map((h, idx) => {
-                const host = hostOf(h.url);
-                const letter = (h.title || host || "W").trim().charAt(0).toUpperCase();
-                return `
-                  <div class="web-hist-row" data-action="web-open-from-history" data-url="${esc(h.url)}" title="${esc(h.url)}">
-                    <div class="web-card-badge web-card-badge-hist">${esc(letter)}</div>
-                    <div class="web-card-info">
-                      <div class="web-card-title">${esc(h.title || host)}</div>
-                      <div class="web-card-host">${esc(h.url)}</div>
-                    </div>
-                    <button class="web-hist-del" type="button" data-action="web-remove-history" data-index="${idx}" title="Eliminar del historial">✕</button>
-                  </div>`;
-              }).join("")}
-            </div>`
-          : `<div class="web-empty" style="text-align:center">Tu historial web está vacío.</div>`}
-      `;
-      return;
-    }
-
-    if (state.modal === "shortcuts") {
-      const hk = state.globalHotkeys || DEFAULT_GLOBAL_HOTKEYS;
-      const keys = [
-        ["Pausar / reanudar video", "Espacio / K / Clic en video"],
-        ["Retroceder / avanzar 5s (VOD)", "← / →  (J / L ±10s)"],
-        ["Silenciar / activar audio", "M"],
-        ["Comentarios o Chat en vivo", "C"],
-        ["Mini-reproductor PiP (Video/Directos)", "T / I / Doble clic en video"],
-        ["Pantalla completa (en reproductor)", "F / Esc"],
-        ["Reproductor de YT Music", "R"],
-        ["Cambiar plataforma en rotación", "Tab / Shift + Tab"],
-        ["Enfocar buscador superior", "Ctrl + L"],
-        ["Abrir esta ayuda", "?"],
-        ...HOTKEY_SLOTS.map(([slot, label]) => [`[Global] ${label}`, hk[slot] || "Sin asignar"]),
-      ];
-      box.innerHTML = `
-        <div class="modal-head"><span>Atajos de teclado</span><button class="subtab-pill" data-close-modal="1">Cerrar</button></div>
-        <div>${keys.map(([k, v]) => `<div class="shortcut-row"><span>${k}</span><span class="kbd">${esc(v)}</span></div>`).join("")}</div>
-      `;
-      return;
-    }
-
-    const wp = state.watchparty;
-    box.innerHTML = `
-      <div class="modal-head"><span>Ajustes generales</span><button class="subtab-pill" data-close-modal="1">Cerrar</button></div>
-      <label class="color-pick-row" style="cursor:pointer">
-        <span style="font-size:13px;font-weight:600">Seguir tema claro/oscuro de Windows automáticamente</span>
-        <input type="checkbox" id="chk-follow-sys" ${state.followSystemTheme ? "checked" : ""} style="accent-color:var(--accent);width:17px;height:17px" />
-      </label>
-      <div style="font-size:12px;color:var(--muted);font-weight:700">TEMAS SÓLIDOS</div>
-      <div class="theme-grid">
-        ${SP.THEMES.map(
-          (t, i) => `
-          <button class="theme-card ${!state.followSystemTheme && !state.useCustomTheme && state.themeIdx === i ? "active" : ""}" data-pick-theme="${i}">
-            <span style="font-size:13px;font-weight:600">${t.name}</span>
-            <span class="swatches"><span class="swatch" style="background:${t.base}"></span><span class="swatch" style="background:${t.accent}"></span></span>
-          </button>`
-        ).join("")}
-      </div>
-      <div style="font-size:12px;color:var(--muted);font-weight:700">TEMA PERSONALIZADO</div>
-      <div class="color-pick-row">
-        <span style="font-size:13px">Color de fondo base</span>
-        <input type="color" id="pick-custom-base" value="${state.customBase}" />
-      </div>
-      <div class="color-pick-row">
-        <span style="font-size:13px">Color de acento principal</span>
-        <input type="color" id="pick-custom-accent" value="${state.customAccent}" />
-      </div>
-      <div style="font-size:12px;color:var(--muted);font-weight:700;margin-top:4px">REPRODUCCIÓN Y NOTIFICACIONES</div>
-      <div class="color-pick-row">
-        <span style="font-size:13px">Calidad por defecto en directos</span>
-        <select class="wp-select" id="sel-default-quality">
-          <option value="best" ${state.defaultQuality === "best" ? "selected" : ""}>Máxima disponible (Fuente)</option>
-          <option value="1080" ${state.defaultQuality === "1080" ? "selected" : ""}>1080p</option>
-          <option value="720" ${state.defaultQuality === "720" ? "selected" : ""}>720p</option>
-          <option value="480" ${state.defaultQuality === "480" ? "selected" : ""}>480p</option>
-          <option value="360" ${state.defaultQuality === "360" ? "selected" : ""}>360p (Ahorro)</option>
-        </select>
-      </div>
-      <label class="color-pick-row" style="cursor:pointer">
-        <span style="font-size:13px">Avisar cuando un canal favorito inicie directo</span>
-        <input type="checkbox" id="chk-notify-live" ${state.notifyFavLive ? "checked" : ""} style="accent-color:var(--accent);width:17px;height:17px" />
-      </label>
-      <label class="color-pick-row" style="cursor:pointer">
-        <span style="font-size:13px">Sonido suave de notificación</span>
-        <input type="checkbox" id="chk-notify-sound" ${state.notifySoundEnabled ? "checked" : ""} style="accent-color:var(--accent);width:17px;height:17px" />
-      </label>
-      <div class="color-pick-row">
-        <span style="font-size:13px">Volumen del aviso (${state.notifySoundVolume}%)</span>
-        <div style="display:flex;align-items:center;gap:8px">
-          <input type="range" id="rng-notify-vol" min="5" max="100" value="${state.notifySoundVolume}" style="width:120px;accent-color:var(--accent)" />
-          <button class="subtab-pill" data-action="test-notify-sound">Probar</button>
-        </div>
-      </div>
-      <label class="color-pick-row" style="cursor:pointer">
-        <span style="font-size:13px">Conectar Discord automáticamente al iniciar</span>
-        <input type="checkbox" id="chk-discord-auto-connect" ${state.discordAutoConnect ? "checked" : ""} style="accent-color:var(--accent);width:17px;height:17px" />
-      </label>
-      <div class="color-pick-row">
-        <span style="font-size:13px">Notificaciones globales de Discord</span>
-        <select class="wp-select" id="sel-discord-notify-mode">
-          <option value="all" ${state.discordNotifyMode === "all" ? "selected" : ""}>Todo (MDs y canales activos)</option>
-          <option value="dms" ${state.discordNotifyMode === "dms" ? "selected" : ""}>Solo MDs</option>
-          <option value="dms_and_channels" ${state.discordNotifyMode === "dms_and_channels" ? "selected" : ""}>MDs + canales/servidores permitidos</option>
-          <option value="off" ${state.discordNotifyMode === "off" ? "selected" : ""}>Desactivadas</option>
-        </select>
-      </div>
-      ${state.discordNotifyMode === "dms_and_channels" ? `
-        <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;background:var(--surface2);border:1px solid var(--border)">
-          <div style="font-size:12px;color:var(--muted)">Escribe el nombre de un canal (ej: <b>#canal-1</b>) o servidor (ej: <b>Servidor 1</b>) para recibir también sus avisos junto con tus MDs:</div>
-          <div style="display:flex;gap:8px">
-            <input type="text" id="inp-dc-allow-ch" class="modal-input" placeholder="Ej: #general o Servidor 1..." style="flex:1;padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface1);color:var(--text);font-size:12.5px" />
-            <button type="button" class="subtab-pill" id="btn-dc-allow-add">Agregar</button>
-          </div>
-          <div style="display:flex;flex-wrap:wrap;gap:6px">
-            ${(state.discordAllowedChannels || []).length
-              ? state.discordAllowedChannels.map((ch, i) => `
-                  <span style="display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;background:var(--surface1);border:1px solid var(--border);font-size:12px;color:var(--text)">
-                    <span>${esc(ch)}</span>
-                    <button type="button" data-dc-del-ch="${i}" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:12px;padding:0;line-height:1">✕</button>
-                  </span>
-                `).join("")
-              : `<span style="font-size:11.5px;color:var(--muted)">Sin canales extras agregados (actualmente solo MDs).</span>`}
-          </div>
-        </div>` : ""}
-      <div style="font-size:12px;color:var(--muted);font-weight:700;margin-top:4px">WATCHPARTY EN YT MUSIC (ESCUCHAR JUNTOS)</div>
-      <form class="wp-add-row" data-wp-name-form="1" style="margin:2px 0">
-        <input
-          class="wp-add-input"
-          data-wp-name-field="1"
-          type="text"
-          maxlength="32"
-          value="${esc(wp.displayName || "")}"
-          placeholder="Tu nombre visible (actual: ${esc(getWpLocalDisplayName())})"
-          autocomplete="off"
-        />
-        <button class="subtab-pill ${wp.nameSaved ? "active" : ""}" type="submit">${wp.nameSaved ? "Guardado ✓" : "Guardar"}</button>
-      </form>
-      <label class="color-pick-row" style="cursor:pointer">
-        <span style="font-size:13px">Permitir que invitados controlen mi sala (si lo quitas: Solo escuchar)</span>
-        <input type="checkbox" ${wp.allowGuestControl ? "checked" : ""} data-wp-chk="ctrl" style="accent-color:var(--accent);width:17px;height:17px" />
-      </label>
-      <div class="color-pick-row">
-        <span style="font-size:13px">Conexión WatchParty (${esc(wp.myCode || "—")})</span>
-        <button class="subtab-pill" data-wp-act="toggle-power">${wp.connected || wp.connecting ? "Desconectar" : "Conectar"}</button>
-      </div>
-      <div style="font-size:11.5px;color:var(--muted);margin-top:-4px">Administra tu servidor, amigos y sala desde <strong>YT Music → Escuchar juntos</strong>.</div>
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px">
-        <span style="font-size:12px;color:var(--muted);font-weight:700">ATAJOS GLOBALES (JUEGOS Y SEGUNDO PLANO)</span>
-        <button class="subtab-pill" type="button" data-action="reset-global-hotkeys" style="padding:3px 10px;font-size:11.5px">Restaurar</button>
-      </div>
-      <div style="font-size:11.5px;color:var(--muted);margin-top:-6px">Haz clic en un botón y presiona teclas o botones laterales del mouse (ej: Alt+Mouse4 / Alt+Mouse5).</div>
-      ${HOTKEY_SLOTS.map(([slot, label]) => {
-        const isRec = state.recordingHotkey === slot;
-        const val = (state.globalHotkeys && state.globalHotkeys[slot]) || "";
-        return `
-          <div class="hk-row">
-            <span style="font-size:13px">${label}</span>
-            <div class="hk-actions">
-              <button type="button" class="hk-bind-btn ${isRec ? "recording" : ""}" data-hk-record="${slot}">
-                ${isRec ? "Presiona tecla / botón..." : (esc(val) || "Sin asignar")}
-              </button>
-              <button type="button" class="hk-clear-btn" data-hk-clear="${slot}" title="Quitar atajo">✕</button>
-            </div>
-          </div>`;
-      }).join("")}
-    `;
-
-    document.getElementById("chk-follow-sys").addEventListener("change", (e) => {
-      state.followSystemTheme = e.target.checked;
-      scheduleSaveState();
-      renderAll(false);
-    });
-    document.getElementById("pick-custom-base").addEventListener("input", (e) => {
-      state.followSystemTheme = false;
-      state.useCustomTheme = true;
-      state.customBase = e.target.value;
-      scheduleSaveState();
-      applyTheme();
-      renderRail();
-      renderModal();
-    });
-    document.getElementById("pick-custom-accent").addEventListener("input", (e) => {
-      state.followSystemTheme = false;
-      state.useCustomTheme = true;
-      state.customAccent = e.target.value;
-      scheduleSaveState();
-      applyTheme();
-      renderRail();
-      renderModal();
-    });
-    const qualSel = document.getElementById("sel-default-quality");
-    if (qualSel) {
-      qualSel.addEventListener("change", (e) => {
-        state.defaultQuality = e.target.value;
-        scheduleSaveState();
-      });
-    }
-    const chkNotif = document.getElementById("chk-notify-live");
-    if (chkNotif) {
-      chkNotif.addEventListener("change", (e) => {
-        state.notifyFavLive = e.target.checked;
-        scheduleSaveState();
-      });
-    }
-    const chkSound = document.getElementById("chk-notify-sound");
-    if (chkSound) {
-      chkSound.addEventListener("change", (e) => {
-        state.notifySoundEnabled = e.target.checked;
-        scheduleSaveState();
-      });
-    }
-    const rngSound = document.getElementById("rng-notify-vol");
-    if (rngSound) {
-      rngSound.addEventListener("input", (e) => {
-        state.notifySoundVolume = Number(e.target.value);
-        scheduleSaveState();
-        renderModal();
-      });
-    }
-    const chkDcAuto = document.getElementById("chk-discord-auto-connect");
-    if (chkDcAuto) {
-      chkDcAuto.addEventListener("change", (e) => {
-        state.discordAutoConnect = e.target.checked;
-        scheduleSaveState();
-        if (state.discordAutoConnect && !state.discordMounted && !state.discordLoading && !state.discordHibernated) {
-          autoConnectDiscordBackground();
-        }
-      });
-    }
-    const selDcMode = document.getElementById("sel-discord-notify-mode");
-    if (selDcMode) {
-      selDcMode.addEventListener("change", (e) => {
-        state.discordNotifyMode = String(e.target.value || "all");
-        scheduleSaveState();
-        syncDiscordNotifyCfgToBackend();
-        renderModal();
-      });
-    }
-    const addDcChannel = () => {
-      const inp = document.getElementById("inp-dc-allow-ch");
-      if (!inp) return;
-      const val = String(inp.value || "").trim();
-      if (!val) return;
-      const list = Array.isArray(state.discordAllowedChannels) ? state.discordAllowedChannels.slice() : [];
-      if (!list.some((x) => x.toLowerCase() === val.toLowerCase())) {
-        list.push(val);
-        state.discordAllowedChannels = list;
-        scheduleSaveState();
-        syncDiscordNotifyCfgToBackend();
-      }
-      renderModal();
-    };
-    const btnDcAdd = document.getElementById("btn-dc-allow-add");
-    if (btnDcAdd) btnDcAdd.addEventListener("click", addDcChannel);
-    const inpDcCh = document.getElementById("inp-dc-allow-ch");
-    if (inpDcCh) {
-      inpDcCh.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          addDcChannel();
-        }
-      });
-    }
-    box.querySelectorAll("[data-dc-del-ch]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const idx = Number(btn.dataset.dcDelCh);
-        if (!Number.isInteger(idx)) return;
-        const list = (state.discordAllowedChannels || []).slice();
-        list.splice(idx, 1);
-        state.discordAllowedChannels = list;
-        scheduleSaveState();
-        syncDiscordNotifyCfgToBackend();
-        renderModal();
-      });
-    });
-  }
-
-  function syncDiscordNotifyCfgToBackend() {
-    tauriInvoke("update_discord_notify_config", {
-      mode: state.discordNotifyMode || "all",
-      allowedChannels: Array.isArray(state.discordAllowedChannels) ? state.discordAllowedChannels : [],
-    }).catch(() => {});
-  }
-
   let lastOverlaySyncKey = "";
 
   function renderAll(animate = false) {
@@ -4757,6 +4413,25 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     if (isWpGuestReadOnly()) {
       showWpToast("Modo Solo escuchar activo · sal de la sala para cambiar de canción.");
       return;
+    }
+    if (dir < 0 && state.playingMusic) {
+      const aud = document.getElementById("sp-music-audio");
+      const curT = (aud && aud.src && Number.isFinite(aud.currentTime))
+        ? aud.currentTime
+        : Number(state.musicCurTime || 0);
+      if (curT > 5) {
+        state.musicCurTime = 0;
+        state.musicProgress = 0;
+        if (aud && aud.src) {
+          try { aud.currentTime = 0; } catch (_) {}
+        }
+        updateMusicProgressDom();
+        scheduleWpSeekSync();
+        if (state.playerOpen && state.playerKind === "music" && state.ytmRightTab === "lyrics") {
+          syncActiveLyricDom(true);
+        }
+        return;
+      }
     }
     const queue = (state.musicQueue && state.musicQueue.length)
       ? state.musicQueue
@@ -4800,7 +4475,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     if (e.button !== 0) return;
     const targetEl = e.target instanceof Element ? e.target : (e.target && e.target.parentElement);
     if (!targetEl || !targetEl.closest("[data-sp-drag]")) return;
-    if (targetEl.closest("button, input, select, a, .search-wrap, .user-chip, .subtab-pill, .tool-btn, .win-controls, .svc-toggle-bar, .web-omni-form")) return;
+    if (targetEl.closest("button, input, select, a, .search-wrap, .user-chip, .subtab-pill, .tab-group, .dc-top-actions, .top-update-status, .tool-btn, .win-controls, .web-omni-form")) return;
     if (e.detail === 2) {
       e.preventDefault();
       tauriInvoke("win_toggle_maximize").catch((err) => logError("WIN", `toggle_max_err ${String(err || "")}`));
@@ -4892,58 +4567,8 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       return renderContent(true);
     }
 
-    const tkFilterBtn = e.target.closest("[data-ticket-filter]");
-    if (tkFilterBtn) {
-      state.tickets.filter = tkFilterBtn.dataset.ticketFilter || "pending";
-      return renderContent(false);
-    }
-
-    const tkToggleBtn = e.target.closest("[data-ticket-toggle]");
-    if (tkToggleBtn) {
-      const tid = tkToggleBtn.dataset.ticketToggle;
-      const stamp = formatNowTicketStamp();
-      const nowMs = Date.now();
-      const nextList = (state.tickets.items || []).map((item) => {
-        if (item.id !== tid) return item;
-        const willResolve = item.status !== "resolved";
-        return {
-          ...item,
-          status: willResolve ? "resolved" : "pending",
-          resolved_at: willResolve ? stamp : "",
-          updated_at_ms: nowMs,
-        };
-      });
-      return persistTicketsList(nextList);
-    }
-
-    const tkEditBtn = e.target.closest("[data-ticket-edit]");
-    if (tkEditBtn) {
-      const tid = tkEditBtn.dataset.ticketEdit;
-      const found = (state.tickets.items || []).find((x) => x.id === tid);
-      if (found) {
-        state.tickets.editingId = found.id;
-        state.tickets.draft = {
-          title: found.title || "",
-          description: found.description || "",
-          kind: found.kind || "bug",
-          platform: found.platform || "General",
-          priority: found.priority || "normal",
-        };
-        renderContent(false);
-        const inp = document.getElementById("tk-title-input");
-        if (inp) inp.focus();
-      }
+    if (ticketsCtrl.handleTicketClick(e)) {
       return;
-    }
-
-    const tkDelBtn = e.target.closest("[data-ticket-delete]");
-    if (tkDelBtn) {
-      const tid = tkDelBtn.dataset.ticketDelete;
-      if (state.tickets.editingId === tid) {
-        state.tickets.editingId = "";
-      }
-      const nextList = (state.tickets.items || []).filter((x) => x.id !== tid);
-      return persistTicketsList(nextList, [tid]);
     }
 
     const ytFavBtn = e.target.closest("[data-yt-fav-id]");
@@ -5325,14 +4950,14 @@ import { createGeminiController } from "./modules/gemini/controller.js";
         state.playerOpen = false;
         state.theater = false;
         document.body.classList.remove("theater");
-        if (state.fullscreen) return setFullscreen(false);
-        return renderAll(false);
+        if (state.fullscreen) return setFullscreen(false, true);
+        return renderAll(true);
       }
       if (act === "close-player") {
         if (state.playerKind === "music") {
           state.autoMinimizedMusic = null;
           state.playerOpen = false;
-          return renderAll(false);
+          return renderAll(true);
         }
         if (state.playingVideo) state.lastClosedVideo = state.playingVideo;
         state.autoMinimizedVideo = null;
@@ -5343,7 +4968,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
         state.playerOpen = false;
         state.theater = false;
         document.body.classList.remove("theater");
-        if (state.fullscreen) return setFullscreen(false);
+        if (state.fullscreen) return setFullscreen(false, true);
         return renderAll(true);
       }
       if (act === "yt-login") return startYtLogin();
@@ -5555,6 +5180,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
           kind: "bug",
           platform: state.ticketsLastPlat || "General",
           priority: "normal",
+          assignee: "",
         };
         return renderContent(false);
       }
@@ -5744,16 +5370,22 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       if (act === "update-restart") {
         if (state.updateReady && state.updateSource === "local") {
           tauriInvoke("trigger_update_restart").catch(() => {});
+        } else if (state.updateUpToDate && Date.now() < (state.updateUpToDateUntil || 0)) {
+          tauriInvoke("trigger_update_restart", { quickRelaunch: true }).catch(() => {});
         } else if (!state.updateBuilding) {
+          state.updateUpToDate = false;
+          state.updateUpToDateUntil = 0;
+          state.updateOrigin = "checking";
           state.updateBuilding = true;
           state.updateProgress = 4;
-          state.updatePhase = "Iniciando compilación...";
-          renderRail();
+          state.updatePhase = "Comprobando cambios...";
+          renderTopBar();
           tauriInvoke("start_background_update").catch((err) => {
             state.updateBuilding = false;
             state.updateProgress = 0;
+            state.updateOrigin = "";
             showWpToast(String(err || "No se pudo iniciar la compilación."));
-            renderRail();
+            renderTopBar();
           });
         }
         return;
@@ -5796,8 +5428,8 @@ import { createGeminiController } from "./modules/gemini/controller.js";
         state.playerOpen = false;
         state.theater = false;
         document.body.classList.remove("theater");
-        if (state.fullscreen) return setFullscreen(false);
-        return renderAll(false);
+        if (state.fullscreen) return setFullscreen(false, true);
+        return renderAll(true);
       }
       clearTimeout(musicCoverClickTimer);
       musicCoverClickTimer = setTimeout(() => {
@@ -5950,6 +5582,24 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       if ((state.platform === "ytmusic" && state.subtab === "Escuchar juntos") || (state.playerOpen && state.playerKind === "music")) {
         renderContent(false);
       }
+      return;
+    }
+    if (e.target.closest("#tickets-form")) {
+      const f = e.target.closest("#tickets-form");
+      const titleEl = f.querySelector("#tk-title-input");
+      const descEl = f.querySelector("#tk-desc-input");
+      const platEl = f.querySelector("#tk-plat-select");
+      const prioEl = f.querySelector("#tk-prio-select");
+      const assignEl = f.querySelector("#tk-assignee-select");
+      const kindEl = f.querySelector('input[name="kind"]:checked');
+      state.tickets.draft = {
+        title: titleEl ? titleEl.value : "",
+        description: descEl ? descEl.value : "",
+        platform: platEl ? platEl.value : "General",
+        priority: prioEl ? prioEl.value : "normal",
+        assignee: assignEl ? assignEl.value : "",
+        kind: kindEl ? kindEl.value : "bug",
+      };
     }
   });
 
@@ -6004,12 +5654,14 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       const descEl = f.querySelector("#tk-desc-input");
       const platEl = f.querySelector("#tk-plat-select");
       const prioEl = f.querySelector("#tk-prio-select");
+      const assignEl = f.querySelector("#tk-assignee-select");
       const kindEl = f.querySelector('input[name="kind"]:checked');
       state.tickets.draft = {
         title: titleEl ? titleEl.value : "",
         description: descEl ? descEl.value : "",
         platform: platEl ? platEl.value : "General",
         priority: prioEl ? prioEl.value : "normal",
+        assignee: assignEl ? assignEl.value : "",
         kind: kindEl ? kindEl.value : "bug",
       };
       if (e.target.name === "kind") {
@@ -6058,6 +5710,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       const descEl = document.getElementById("tk-desc-input");
       const platEl = document.getElementById("tk-plat-select");
       const prioEl = document.getElementById("tk-prio-select");
+      const assignEl = document.getElementById("tk-assignee-select");
       const kindEl = e.target.querySelector('input[name="kind"]:checked');
 
       const title = ((titleEl && titleEl.value) || "").trim();
@@ -6068,6 +5721,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
       }
       const platform = (platEl && platEl.value) || "General";
       const priority = (prioEl && prioEl.value) || "normal";
+      const assignee = ((assignEl && assignEl.value) || "").trim();
       const kind = (kindEl && kindEl.value) || "bug";
       const curList = Array.isArray(state.tickets.items) ? state.tickets.items.slice() : [];
       const stamp = formatNowTicketStamp();
@@ -6082,6 +5736,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
             description,
             platform,
             priority,
+            assignee,
             kind,
             updated_at_ms: nowMs,
           };
@@ -6097,6 +5752,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
           priority,
           status: "pending",
           author: (state.tickets && state.tickets.authorName) || "",
+          assignee,
           created_at: stamp,
           resolved_at: "",
           updated_at_ms: nowMs,
@@ -6109,6 +5765,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
         kind: "bug",
         platform: state.ticketsLastPlat || platform || "General",
         priority: "normal",
+        assignee: "",
       };
       persistTicketsList(curList);
       return;
@@ -6231,7 +5888,7 @@ import { createGeminiController } from "./modules/gemini/controller.js";
         if (state.playerKind === "music") {
           state.autoMinimizedMusic = null;
           state.playerOpen = false;
-          return renderAll(false);
+          return renderAll(true);
         }
         return toggleTheater();
       }
@@ -6481,6 +6138,12 @@ import { createGeminiController } from "./modules/gemini/controller.js";
         if (typeof saved.use_custom_theme === "boolean") state.useCustomTheme = saved.use_custom_theme;
         if (saved.custom_base) state.customBase = saved.custom_base;
         if (saved.custom_accent) state.customAccent = saved.custom_accent;
+        if (typeof saved.anim_scale === "number" && Number.isFinite(saved.anim_scale)) {
+          state.animScale = Math.max(0, Math.min(3.5, saved.anim_scale));
+        }
+        if (typeof saved.anim_scale_music === "number" && Number.isFinite(saved.anim_scale_music)) {
+          state.animScaleMusic = Math.max(0, Math.min(3.5, saved.anim_scale_music));
+        }
         if (typeof saved.volume === "number") state.volume = saved.volume;
         if (typeof saved.muted === "boolean") state.muted = saved.muted;
         if (typeof saved.music_volume === "number") state.musicVolume = saved.music_volume;
@@ -6603,15 +6266,15 @@ import { createGeminiController } from "./modules/gemini/controller.js";
           if (isReady !== state.updateReady || source !== state.updateSource) {
             state.updateReady = isReady;
             state.updateSource = source;
-            renderRail();
+            renderTopBar();
             if (isReady && source !== updateNotifiedSource) {
               updateNotifiedSource = source;
               const isGit = source === "git";
               tauriInvoke("send_native_notification", {
                 title: isGit ? "Actualización disponible en GitHub" : "Nueva versión de SwiftPlay v2 lista",
                 body: isGit
-                  ? "Un colaborador subió cambios nuevos. Haz clic en ↺ en la barra izquierda para actualizar y reiniciar."
-                  : "Haz clic en ↺ en la barra izquierda para reiniciar y actualizar.",
+                  ? "Un colaborador subió cambios nuevos. Haz clic en ↺ en la barra superior para actualizar y reiniciar."
+                  : "Haz clic en ↺ en la barra superior para reiniciar y actualizar.",
               }).catch(() => {});
               playSoftChime();
             }
@@ -6629,9 +6292,11 @@ import { createGeminiController } from "./modules/gemini/controller.js";
     try {
       const binfo = await tauriInvoke("get_app_build_info");
       const rawTag = binfo && (binfo.build_tag || binfo.tag || binfo.version);
-      if (rawTag) {
-        state.appBuildTag = String(rawTag);
+      if (rawTag || (binfo && binfo.sha)) {
+        if (rawTag) state.appBuildTag = String(rawTag);
+        state.appBuildSha = String((binfo && binfo.sha) || "").trim();
         state.appBuildBranch = String((binfo && binfo.branch) || "");
+        renderRail();
       }
     } catch (_) {}
     logInfo("BOOT", `UI ready · ${state.appBuildTag}${state.appBuildBranch ? ` (${state.appBuildBranch})` : ""}`);

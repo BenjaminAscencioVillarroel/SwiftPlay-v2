@@ -1,6 +1,6 @@
-import { esc } from "../../core/view_helpers.js";
+import { esc, delayStyle, cardAnimClass } from "../../core/view_helpers.js";
 
-export function renderWeb(state) {
+export function renderWeb(state, animate = false) {
   const tabs = Array.isArray(state.webTabs) && state.webTabs.length
     ? state.webTabs
     : [{ slot: 0, url: "", title: "", input: "", mounted: false, loading: false, error: "", viewHome: true }];
@@ -74,7 +74,7 @@ export function renderWeb(state) {
               const host = hostOf(b.url);
               const letter = (b.title || host || "W").trim().charAt(0).toUpperCase();
               return `
-                <div class="web-card web-card-fav" data-action="web-open-url" data-url="${esc(b.url)}" title="${esc(b.url)}">
+                <div class="web-card web-card-fav ${cardAnimClass(animate)}" ${delayStyle(85 + Math.min(idx, 12) * 35, animate)} data-action="web-open-url" data-url="${esc(b.url)}" title="${esc(b.url)}">
                   <div class="web-card-badge">${esc(letter)}</div>
                   <div class="web-card-info">
                     <div class="web-card-title">${esc(b.title || host)}</div>
@@ -85,22 +85,23 @@ export function renderWeb(state) {
             })
             .join("")}
         </div>`
-      : `<div class="web-empty">Aún no tienes favoritos. Abre una web y presiona <strong>★</strong> arriba para fijarla aquí.</div>`;
+      : `<div class="web-empty ${cardAnimClass(animate)}" ${delayStyle(85, animate)}>Aún no tienes favoritos. Abre una web y presiona <strong>★</strong> arriba para fijarla aquí.</div>`;
 
+    const bgTabsDelayBase = 110 + Math.min(bookmarks.length, 6) * 25;
     const bgTabsHtml = bgTabs.length
       ? `<div class="web-section">
-          <div class="web-section-head">
+          <div class="web-section-head ${cardAnimClass(animate)}" ${delayStyle(bgTabsDelayBase, animate)}>
             <span class="web-section-title">Pestañas en pausa</span>
             <span class="web-section-count">${bgTabs.length}</span>
           </div>
           <div class="web-favs-row">
             ${bgTabs
-              .map((t) => {
+              .map((t, tIdx) => {
                 const host = hostOf(t.url);
                 const title = tabLabel(t);
                 const letter = title.charAt(0).toUpperCase();
                 return `
-                  <div class="web-card web-card-fav" data-action="web-resume" data-slot="${t.slot}" title="${esc(t.url)}">
+                  <div class="web-card web-card-fav ${cardAnimClass(animate)}" ${delayStyle(bgTabsDelayBase + 25 + Math.min(tIdx, 6) * 35, animate)} data-action="web-resume" data-slot="${t.slot}" title="${esc(t.url)}">
                     <div class="web-card-badge web-card-badge-tab">${esc(letter)}</div>
                     <div class="web-card-info">
                       <div class="web-card-title">${esc(title)}</div>
@@ -115,14 +116,14 @@ export function renderWeb(state) {
 
     stageHtml = `
       <div class="web-stage web-stage-home" id="web-host-slot">
-        <div class="web-stage-status">
+        <div class="web-stage-status ${cardAnimClass(animate)}" ${delayStyle(0, animate)}>
           ${activeTab.mounted
             ? `<button class="web-resume-pill" type="button" data-action="web-resume" data-slot="${activeTab.slot}">▶ Volver a ${esc(tabLabel(activeTab))}</button>`
             : `<span class="dc-status-pill">Apagado · 0 MB</span>`}
         </div>
 
         <div class="web-home-center">
-          <form class="web-home-search" id="web-home-form">
+          <form class="web-home-search ${cardAnimClass(animate)}" ${delayStyle(25, animate)} id="web-home-form">
             <div class="web-home-input-wrap">
               <svg class="web-search-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
               <input
@@ -138,10 +139,10 @@ export function renderWeb(state) {
 
           ${activeTab.error ? `<div style="font-size:12px;color:#FF6B81">${esc(activeTab.error)}</div>` : ""}
 
-          <div class="web-divider"></div>
+          <div class="web-divider ${cardAnimClass(animate)}" ${delayStyle(45, animate)}></div>
 
           <div class="web-section">
-            <div class="web-section-head">
+            <div class="web-section-head ${cardAnimClass(animate)}" ${delayStyle(60, animate)}>
               <span class="web-section-title">★ Favoritos (${bookmarks.length})</span>
             </div>
             ${bmHtml}

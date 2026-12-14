@@ -22,6 +22,8 @@ pub struct TicketItem {
     #[serde(default)]
     pub author: String,
     #[serde(default)]
+    pub assignee: String,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub resolved_at: String,
@@ -50,6 +52,8 @@ pub struct TicketsResponse {
     pub remote_synced: bool,
     pub remote_status: String,
     pub items: Vec<TicketItem>,
+    #[serde(default)]
+    pub contributors: Vec<String>,
 }
 
 const JSON_START_MARKER: &str = "<!-- SWIFTPLAY_TICKETS_JSON_START";
@@ -154,6 +158,44 @@ fn detect_author_name(repo_opt: Option<&Path>) -> String {
         .unwrap_or_else(|| "Equipo".to_string())
 }
 
+fn collect_git_contributors(
+    repo_opt: Option<&Path>,
+    author: &str,
+    items: &[TicketItem],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_name = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.to_ascii_lowercase().ends_with("[bot]") {
+            return;
+        }
+        let key = trimmed.to_lowercase();
+        if seen.insert(key) {
+            out.push(trimmed.to_string());
+        }
+    };
+
+    if let Some(repo) = repo_opt {
+        if let Ok(git_out) = run_git_with_stdin(repo, &["log", "--all", "--format=%an"], None) {
+            if git_out.status.success() {
+                for line in String::from_utf8_lossy(&git_out.stdout).lines() {
+                    push_name(line);
+                }
+            }
+        }
+    }
+
+    push_name(author);
+    for item in items {
+        push_name(&item.author);
+        push_name(&item.assignee);
+    }
+
+    out.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    out
+}
+
 fn sanitize_ticket(mut t: TicketItem, fallback_seq: usize, default_author: &str) -> Option<TicketItem> {
     t.title = t.title.trim().to_string();
     t.description = t.description.trim().to_string();
@@ -196,6 +238,7 @@ fn sanitize_ticket(mut t: TicketItem, fallback_seq: usize, default_author: &str)
     if t.author.is_empty() {
         t.author = default_author.to_string();
     }
+    t.assignee = t.assignee.trim().to_string();
     t.created_at = t.created_at.trim().to_string();
     t.resolved_at = t.resolved_at.trim().to_string();
     if t.updated_at_ms == 0 {
@@ -251,6 +294,9 @@ pub fn render_tickets_markdown(items: &[TicketItem], deleted: &[TicketTombstone]
             if !t.author.is_empty() {
                 meta_parts.push(format!("**Autor:** {}", t.author));
             }
+            if !t.assignee.is_empty() {
+                meta_parts.push(format!("**Responsable:** {}", t.assignee));
+            }
             if !t.created_at.is_empty() {
                 meta_parts.push(format!("**Creado:** {}", t.created_at));
             }
@@ -284,6 +330,9 @@ pub fn render_tickets_markdown(items: &[TicketItem], deleted: &[TicketTombstone]
             let mut meta_parts = Vec::new();
             if !t.author.is_empty() {
                 meta_parts.push(format!("**Autor:** {}", t.author));
+            }
+            if !t.assignee.is_empty() {
+                meta_parts.push(format!("**Responsable:** {}", t.assignee));
             }
             if !t.resolved_at.is_empty() {
                 meta_parts.push(format!("**Resuelto:** {}", t.resolved_at));
@@ -674,12 +723,14 @@ pub fn tickets_list() -> Result<TicketsResponse, String> {
     if changed_by_md || !primary.exists() {
         let _ = write_tickets_files(&primary, &store);
     }
+    let contributors = collect_git_contributors(repo_opt.as_deref(), &author, &store.items);
     Ok(TicketsResponse {
         file_path: primary.to_string_lossy().to_string(),
         author_name: author,
         remote_synced: false,
         remote_status: "Listo · pulsa Sincronizar para traer tickets del equipo".to_string(),
         items: store.items,
+        contributors,
     })
 }
 
@@ -690,12 +741,14 @@ pub async fn tickets_sync() -> Result<TicketsResponse, String> {
         let repo_opt = find_project_root().filter(|r| r.join(".git").exists());
         let author = detect_author_name(repo_opt.as_deref());
         let (merged, synced, status_msg) = sync_with_github(&primary, &author);
+        let contributors = collect_git_contributors(repo_opt.as_deref(), &author, &merged.items);
         Ok(TicketsResponse {
             file_path: primary.to_string_lossy().to_string(),
             author_name: author,
             remote_synced: synced,
             remote_status: status_msg,
             items: merged.items,
+            contributors,
         })
     })
     .await
@@ -751,12 +804,14 @@ pub async fn tickets_save(
         };
         let _ = write_tickets_files(&primary, &local_store);
         let (merged, synced, status_msg) = sync_with_github(&primary, &author);
+        let contributors = collect_git_contributors(repo_opt.as_deref(), &author, &merged.items);
         Ok(TicketsResponse {
             file_path: primary.to_string_lossy().to_string(),
             author_name: author,
             remote_synced: synced,
             remote_status: status_msg,
             items: merged.items,
+            contributors,
         })
     })
     .await
@@ -779,6 +834,7 @@ mod tests {
                 priority: "high".into(),
                 status: "pending".into(),
                 author: "Pablo".into(),
+                assignee: "Pablo Carrasco".into(),
                 created_at: "2026-12-10 01:05".into(),
                 resolved_at: String::new(),
                 updated_at_ms: 1000,
@@ -792,6 +848,7 @@ mod tests {
                 priority: "normal".into(),
                 status: "resolved".into(),
                 author: "Benjamin".into(),
+                assignee: String::new(),
                 created_at: "2026-12-10 01:06".into(),
                 resolved_at: "2026-12-10 01:10".into(),
                 updated_at_ms: 2000,
@@ -802,12 +859,14 @@ mod tests {
         assert!(md.contains("### - [ ] #T-1"));
         assert!(md.contains("### - [x] #T-2"));
         assert!(md.contains("**Autor:** Pablo"));
+        assert!(md.contains("**Responsable:** Pablo Carrasco"));
         assert!(md.contains("**Autor:** Benjamin"));
 
         let (parsed, changed) = parse_tickets_markdown(&md, "Equipo");
         assert!(!changed);
         assert_eq!(parsed.items.len(), 2);
         assert_eq!(parsed.items[0].status, "pending");
+        assert_eq!(parsed.items[0].assignee, "Pablo Carrasco");
         assert_eq!(parsed.items[1].status, "resolved");
 
         // Simulate Antigravity checking off #T-1 in Markdown directly
@@ -830,6 +889,7 @@ mod tests {
                     priority: "high".into(),
                     status: "pending".into(),
                     author: "Pablo".into(),
+                    assignee: String::new(),
                     created_at: "2026-12-10 01:20".into(),
                     resolved_at: String::new(),
                     updated_at_ms: 5000,
@@ -843,6 +903,7 @@ mod tests {
                     priority: "low".into(),
                     status: "pending".into(),
                     author: "Pablo".into(),
+                    assignee: String::new(),
                     created_at: "2026-12-10 01:00".into(),
                     resolved_at: String::new(),
                     updated_at_ms: 1000,
@@ -860,6 +921,7 @@ mod tests {
                 priority: "normal".into(),
                 status: "pending".into(),
                 author: "Benjamin".into(),
+                assignee: String::new(),
                 created_at: "2026-12-10 01:21".into(),
                 resolved_at: String::new(),
                 updated_at_ms: 6000,

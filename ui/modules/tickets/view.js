@@ -15,7 +15,9 @@ export function renderTickets(state) {
       String(item.title || "").toLowerCase().includes(q) ||
       String(item.description || "").toLowerCase().includes(q) ||
       String(item.platform || "").toLowerCase().includes(q) ||
-      String(item.id || "").toLowerCase().includes(q)
+      String(item.id || "").toLowerCase().includes(q) ||
+      String(item.author || "").toLowerCase().includes(q) ||
+      String(item.assignee || "").toLowerCase().includes(q)
     );
   });
 
@@ -24,6 +26,12 @@ export function renderTickets(state) {
   const selPlat = draft.platform || "General";
   const selKind = draft.kind || "bug";
   const selPrio = draft.priority || "normal";
+  const selAssignee = String(draft.assignee || "").trim();
+  const baseContributors = Array.isArray(tk.contributors) ? tk.contributors.slice() : [];
+  if (selAssignee && !baseContributors.some((c) => c.toLowerCase() === selAssignee.toLowerCase())) {
+    baseContributors.push(selAssignee);
+  }
+  const assigneeOptions = baseContributors;
   const platOptions = ["General", "YouTube", "YT Music", "Kick", "Twitch", "Discord", "Gemini", "Web", "WatchParty"];
   const kindMap = {
     bug: { label: "🐛 Fallo / Arreglar", cls: "is-bug" },
@@ -90,6 +98,14 @@ export function renderTickets(state) {
                   <option value="low" ${selPrio === "low" ? "selected" : ""}>🟢 Baja</option>
                 </select>
               </div>
+            </div>
+
+            <div class="tk-field">
+              <label for="tk-assignee-select">Responsable (colaboradores Git)</label>
+              <select id="tk-assignee-select" name="assignee" class="tk-select">
+                <option value="" ${!selAssignee ? "selected" : ""}>Sin asignar</option>
+                ${assigneeOptions.map((name) => `<option value="${esc(name)}" ${selAssignee.toLowerCase() === String(name).toLowerCase() ? "selected" : ""}>${esc(name)}</option>`).join("")}
+              </select>
             </div>
 
             <fieldset class="tk-fieldset">
@@ -164,6 +180,7 @@ export function renderTickets(state) {
                         <div class="ticket-badges">
                           <span class="tk-id-badge">#${esc(t.id)}</span>
                           ${t.author ? `<span class="tk-author-badge" title="Creado por ${esc(t.author)}">👤 ${esc(t.author)}</span>` : ""}
+                          ${t.assignee ? `<span class="tk-assignee-badge" title="Responsable asignado">🎯 ${esc(t.assignee)}</span>` : ""}
                           <span class="tk-plat-badge">${esc(t.platform || "General")}</span>
                           <span class="tk-kind-badge ${kInfo.cls}">${kInfo.label}</span>
                           <span class="tk-prio-badge ${pInfo.cls}">Prioridad: ${pInfo.label}</span>
