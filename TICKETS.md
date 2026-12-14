@@ -3,14 +3,9 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 4 · **Resueltos:** 5
+- **Pendientes:** 3 · **Resueltos:** 5
 
 ## 🔴 Tickets Pendientes
-
-### - [ ] #T-BE-0VXWLL · [YouTube] [Fallo / Arreglar] [Prioridad: Normal] — test
-- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-14 03:41
-- **Detalle:**
-  test
 
 ### - [ ] #T-BE-0RYH5Y · [YT Music] [Mejora / Agregar] [Prioridad: Baja] — retroceso
 - **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-14 02:15
@@ -59,20 +54,6 @@
 <!-- SWIFTPLAY_TICKETS_JSON_START
 {
   "items": [
-    {
-      "id": "T-BE-0VXWLL",
-      "title": "test",
-      "description": "test",
-      "kind": "bug",
-      "platform": "YouTube",
-      "priority": "normal",
-      "status": "pending",
-      "author": "BenjaminAscencioVillarroel",
-      "assignee": "",
-      "created_at": "2026-12-14 03:41",
-      "resolved_at": "",
-      "updated_at_ms": 1797230516234
-    },
     {
       "id": "T-BE-0RYH5Y",
       "title": "retroceso",
@@ -187,6 +168,10 @@
     }
   ],
   "deleted": [
+    {
+      "id": "T-BE-0VXWLL",
+      "deleted_at_ms": 1797230523955
+    },
     {
       "id": "T-BE-0VXB4M",
       "deleted_at_ms": 1797230500182
