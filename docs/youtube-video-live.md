@@ -27,7 +27,7 @@ Documentación técnica de los feeds de video/directos, reproducción HLS/VOD co
 ## 2. Flujo de reproducción y Mini-PiP
 
 1. **YouTube Video (`resolveAndPlayYoutube`):** invoca `yt_resolve_stream` (y en paralelo `yt_get_watch_meta`). Si el stream es HLS llama a `attachHlsToVideo(hlsUrl, audHls, resumeAt)`; si es VOD MP4/WebM separado llama a `attachYtVodToVideo` sincronizando `<video id="sp-live-video">` con `<audio id="sp-yt-audio">`.
-2. **Twitch / Kick (`resolveAndPlayLive`):** invoca `twitch_resolve_stream` o `kick_resolve_stream`, monta `attachHlsToVideo(res.proxy_url)` y, si `state.liveChatOpen` está activo, conecta el chat vía `hydrateAndConnectLiveChat`.
+2. **Twitch / Kick (`resolveAndPlayLive`):** invoca `twitch_resolve_stream` o `kick_resolve_stream`, monta `attachHlsToVideo(res.proxy_url)` y, si `state.liveChatOpen` está activo, conecta el chat vía `hydrateAndConnectLiveChat`. Los directos de Twitch y Kick ocultan la barra de progreso/seek en modo teatro/fullscreen (solo YouTube VOD/Live la muestra), y `Alt+Rueda` ajusta el volumen global ±5% con HUD sobre el reproductor o Mini-PiP activo.
 3. **Mini-PiP (`pip_controller.js`):** al salir del reproductor mientras `state.playingVideo` sigue vivo, el `<video>` permanece en `#sp-mini-pip-stage`; un clic alterna pausa, doble clic abre teatro, y el vértice superior izquierdo redimensiona guardando `pipWidth` y `pipCorner` en estado persistente.
 4. **Live Chat (`chat_controller.js`):** cachea los últimos 80 mensajes por `chatKey` (`twitch:<login>` o `kick:<login>`), retrasa el pintado según `hlsInstance.latency` cuando `chatSyncEnabled` está activo y limpia al salir o cambiar de medio (`closeActiveLiveChat`).
 

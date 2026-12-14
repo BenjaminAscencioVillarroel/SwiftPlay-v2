@@ -20,7 +20,7 @@ Guía técnica por módulo para que cualquier desarrollador o asistente de IA ub
 * `main.js` — Carga `core/data.js`, `core/views_registry.js`, inicializa `window.__SP_CORE__` y arranca `app.js`.
 * `core/` — `data.js` (temas y plataformas), `events.js` (EventBus), `tauri.js` (`tauriInvoke`/`tauriListen`/`uiTrace`), `logger.js`, `module_boundary.js` (`safeCall`/`safeRender`), `overlay_manager.js` (árbitro único para Discord/Gemini/Web), `view_helpers.js`, `views_registry.js`.
 * `decks/` — `player_view.js` (vista del reproductor expandido) y `pip_controller.js` (Mini-PiP arrastrable/redimensionable).
-* `modules/` — Vistas y controladores por módulo (`youtube/{video_view,video_feed,music_view}.js`, `live/{feeds_controller,chat_controller}.js`, `web/{view,controller}.js`, `discord/{view,controller}.js`, `gemini/{view,controller}.js`, `tickets/{view,controller}.js`, `settings/controller.js`, `watchparty/`).
+* `modules/` — Vistas y controladores por módulo (`youtube/{video_view,video_feed,music_view}.js`, `live/{feeds_controller,chat_controller}.js`, `web/{view,controller}.js`, `discord/{view,controller}.js`, `gemini/{view,controller}.js`, `tickets/{view,controller}.js`, `settings/controller.js`, `watchparty/{view,controller}.js`).
 * `styles.css` + `styles/` — Manifiesto CSS e importación ordenada de 8 hojas (`base`, `shell`, `feeds`, `decks`, `discord`, `bars_modals_pip`, `web`, `tickets_wp`).
 
 ---
@@ -55,6 +55,16 @@ Guía técnica por módulo para que cualquier desarrollador o asistente de IA ub
   ```powershell
   cargo build --release --manifest-path src-tauri\Cargo.toml --target-dir $tdir
   ```
+  > Hay 5 tests de integración online que dependen de YouTube/Twitch/Kick en vivo y se excluyen en validación offline; el resto de la suite (`--lib`) corre localmente sin red (`17` pruebas offline, `3` probes `#[ignore]`).
+
+---
+
+## Guía rápida para asistentes de IA y contribuidores
+
+* **Datos locales fuera de Git:** todo estado runtime vive en `%LOCALAPPDATA%\SwiftPlay-v2` (`state.json`, `swiftplay_debug.log`, compilaciones en `cargo_target/` y el perfil aislado `wp_test/`).
+* **Despliegue cuando la app está abierta:** si compilas `cargo build --release` mientras `swiftplay-v2.exe` está ejecutándose en Windows, copia el binario resultante a `src-tauri\target\release\swiftplay-v2.next.exe` para que el botón de reinicio rápido del header (o [`Actualizar_SwiftPlay_v2.bat`](../Actualizar_SwiftPlay_v2.bat)) haga el reemplazo atómico al reiniciar.
+* **Cloudflare Worker (`watchparty_relay/src/index.js`):** no se despliega automáticamente con `cargo build`; cualquier cambio en el relay requiere desplegarlo en Cloudflare Dashboard o con `wrangler` (ver [`watchparty_relay/README.md`](../watchparty_relay/README.md)).
+* **Sin bundler JS:** `ui/` usa `<script type="module">` nativo de Chromium/WebView2; basta editar `.js`/`.css` y recargar/compilar sin paso de `npm build`.
 
 ---
 

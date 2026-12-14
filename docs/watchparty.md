@@ -33,7 +33,7 @@ Documentación técnica de **Escuchar juntos** en YT Music: cuentas únicas en C
 ## 3. Protocolo Worker y Comandos Tauri
 
 ### Endpoints HTTP (`watchparty_relay/src/index.js`)
-* `GET /health` o `GET /` → `{ ok, service, version: 3, auth_supported: true, friend_requests_supported: true, online, dm_supported, file_supported }`
+* `GET /health` o `GET /` → `{ ok, service, version: 3, auth_supported: true, friend_requests_supported: true, rev_monotonic: true, online, dm_supported, file_supported }`
 * `GET /api/check-username?u=<usuario>` → `{ ok, valid, available, username }`
 * `POST /api/register` → `{ username, password }`
 * `POST /api/login` → `{ username, password }`
@@ -61,9 +61,12 @@ Documentación técnica de **Escuchar juntos** en YT Music: cuentas únicas en C
 ## 3.1 Solicitudes de amistad mutuas y sincronización de audio
 
 * **Solicitudes mutuas (`send_friend_request` / `respond_friend_request` / `cancel_friend_request` / `remove_friend`):** el Worker valida primero que la cuenta destino exista en `account:<username_lower>`. Si no existe, rechaza con `"Ese usuario no existe en WatchParty."`. Al aceptar, ambos usuarios quedan agregados en `account.friends` y la lista del servidor es autoritativa; al eliminar un amigo, se remueve de ambos lados. Si ambos usuarios se envían solicitud mutuamente, se auto-aceptan.
+* **Revisión monotónica (`_bumpRev`):** el Worker calcula `Math.max(Date.now(), prev + 1)` al incrementar `rev` de sala, evitando que la hibernación de Cloudflare Durable Object reinicie `_roomRev` a `0` y haga descartar eventos al invitado tras canciones largas.
 * **Compensación de latencia por ancla temporal (`wpPendingAnchor`):** al recibir `party_state` con una canción nueva, `controller.js` guarda `{ videoId, basePos, receivedAtMs, dur, paused }`. Al terminar `resolveAndPlayMusic` (`invokeYtmResolveAudio`, 1–4 s después) y en `loadedmetadata`/`canplay`, `computeAnchorPos()` suma el tiempo transcurrido real para arrancar sin desfase inicial.
+* **Ventana deslizante de 50 pistas (`buildMusicDeckPayload`):** en [`ui/app.js`](../ui/app.js), el payload de cola se recorta en una ventana de hasta 50 pistas alrededor de la pista actual (`rawIdx - 5` a `+50`) para que la radio infinita (#50/#51+) nunca pierda las canciones actuales o siguientes.
 * **Volumen/mute sin spam de red:** `syncMusicElementState({ skipWpSync: true })` evita emitir `party_sync` cuando solo cambia el volumen o mute local.
-* **Propagación de cola y radio:** el invitado omite `ytm_get_radio` cuando entra vía `fromWpSync` para no pisar la cola del anfitrión; cuando el anfitrión completa `ytm_get_radio`, emite `pushWpPartyAction("queue")` para propagar la lista completa.
+* **Propagación de cola y protección contra downgrade por `presence`:** el invitado omite `ytm_get_radio` cuando entra vía `fromWpSync`; `resolveAndPlayMusic` omite `pushWpPresence` cuando `fromWpSync === true`; `applyRemotePartyState` limpia `wpPresenceTimer`; y `controller.js` rechaza degradar una cola >1 pista con un payload `action="presence"` de 1 canción. Cuando el anfitrión completa `ytm_get_radio`, emite `pushWpPartyAction("queue")` para propagar la lista completa.
+* **Tarjeta flotante de sala (`En sala (N)`):** [`ui/decks/player_view.js`](../ui/decks/player_view.js) y [`ui/styles/decks.css`](../ui/styles/decks.css) renderizan `.music-wp-room-list` en `.music-cover-top-right` justo debajo de la pill `128 kbps · Radio infinita`, alineados exactamente al mismo ancho (`align-items: stretch; width: 100%;`), con clic rápido hacia la pestaña `Escuchar juntos`.
 * **Reconexión resiliente:** `watchparty.rs` recuerda `active_party_host` en `WpRuntime` y envía automáticamente `join_party` tras `hello` si el WebSocket se reconecta dentro de una sala.
 
 ---
@@ -71,7 +74,7 @@ Documentación técnica de **Escuchar juntos** en YT Music: cuentas únicas en C
 ## 4. Instancia de pruebas aislada (`--wp-test`)
 
 * Desde **Ajustes → Discord y WP**, el botón **Abrir copia test** invoca `spawn_wp_test_instance`.
-* Copia/inicializa `%LOCALAPPDATA%\SwiftPlay-v2\wp_test\state.json` (heredando `watchparty_relay_url` y desactivando `discord_auto_connect`) y lanza `swiftplay-v2.exe --wp-test` con `WEBVIEW2_USER_DATA_FOLDER` separado en `wp_test\webview2`.
+* Copia/inicializa `%LOCALAPPDATA%\SwiftPlay-v2\wp_test\state.json` (heredando `watchparty_relay_url`, desactivando `discord_auto_connect` y sin inyectar amigos unilateralmente, respetando las solicitudes mutuas reales) y lanza `swiftplay-v2.exe --wp-test` con `WEBVIEW2_USER_DATA_FOLDER` separado en `wp_test\webview2`.
 * Identificador visual en UI: badge amarillo **`Test`** (`.yt-test-badge`) dentro del chip de cuenta y título `SwiftPlay v2 [TEST WP]`.
 * Si `wp_test` aún no tiene sesión guardada, la instancia `--wp-test` inicia sesión automáticamente con la cuenta compartida de pruebas `test` (`test123`), pudiendo cambiarla en cualquier momento con **Cerrar sesión**.
 * Logs separados en el archivo `swiftplay_debug.log` de cada perfil (`[MAIN]` vs `[TEST]`), permitiendo probar host + invitado lado a lado sin tocar la instancia principal y cerrándose por completo (`std::process::exit(0)`) al salir.

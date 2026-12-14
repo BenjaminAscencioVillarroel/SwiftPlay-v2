@@ -50,6 +50,14 @@ Documentación técnica de la navegación, colas, letras y reproducción de audi
 
 ---
 
+## 3.1 Detalles de UI, flechas y animaciones
+
+* **Portada expandida (`player_view.js` / `decks.css`):** la esquina superior izquierda muestra solo una flecha flotante de regreso (sin doble header); el fondo usa la carátula con `blur(18px)`; y la esquina superior derecha alinea la pill `128 kbps · Radio infinita` con la tarjeta flotante **`En sala (N)`** (`.music-wp-room-list`) exactamente al mismo ancho (`align-items: stretch; width: 100%;`).
+* **Flechas contextuales en shelves (`music_view.js` / `app.js` / `feeds.css`):** las flechas SVG se renderizan junto al título (`.shelf-title-row`) solo si hay más de 1 elemento, y `syncShelfArrows()`/`syncShelfBlockArrows()` activan `.can-scroll` únicamente cuando `scrollWidth - clientWidth > 6`.
+* **Carga limpia de `Mi música` e `Historial`:** al entrar por subpestaña, `ensureYtmLibrary(false, true)` / `ensureYtmHistory(false, true)` marcan `loading = true` antes de `renderAll(true)` (`skipInitialRender`), y al llegar las shelves nuevas se activa una única vez `state.ytmAnimateShelvesOnly = true` para animar solo los estantes nuevos sin reanimar ni parpadear las filas locales ya visibles.
+
+---
+
 ## 4. Logs y pruebas
 
 * En `%LOCALAPPDATA%\SwiftPlay-v2\swiftplay_debug.log` busca `[YTM]`:
