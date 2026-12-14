@@ -41,8 +41,9 @@ export function createOverlayManager() {
   function syncAll(forceSync = false) {
     for (const [id, adapter] of adapters.entries()) {
       const shouldShow = Boolean(safeCall(`overlay:${id}:shouldShow`, () => adapter.shouldShow(), false));
-      const mounted = Boolean(safeCall(`overlay:${id}:isActiveMounted`, () => (adapter.isActiveMounted ? adapter.isActiveMounted() : adapter.isMounted()), false));
-      if (!shouldShow && mounted) {
+      const anyMounted = Boolean(safeCall(`overlay:${id}:isMounted`, () => adapter.isMounted(), false));
+      const activeMounted = Boolean(safeCall(`overlay:${id}:isActiveMounted`, () => (adapter.isActiveMounted ? adapter.isActiveMounted() : anyMounted), false));
+      if ((!shouldShow || !activeMounted) && anyMounted) {
         if (forceSync || sigCache.get(id) !== "0") {
           sigCache.set(id, "0");
           logInfo(`OVERLAY:${id}`, "hide");
@@ -88,10 +89,15 @@ export function createOverlayManager() {
       return;
     }
     const mounted = Boolean(safeCall(`overlay:${id}:isActiveMounted`, () => (adapter.isActiveMounted ? adapter.isActiveMounted() : adapter.isMounted()), false));
+    const anyMounted = Boolean(safeCall(`overlay:${id}:isMounted`, () => adapter.isMounted(), false));
     const loading = Boolean(adapter.isLoading ? safeCall(`overlay:${id}:loading`, () => adapter.isLoading(), false) : false);
     if (!mounted && !loading) {
       const rect = safeCall(`overlay:${id}:rect`, () => (adapter.getRect ? adapter.getRect() : getContentAreaRect()), null);
       if (!rect || rect.width < 50 || rect.height < 50) return;
+      if (anyMounted) {
+        logInfo(`OVERLAY:${id}`, "hide-before-open");
+        safeCall(`overlay:${id}:hide`, () => adapter.onHide(true));
+      }
       sigCache.set(id, "");
       logInfo(`OVERLAY:${id}`, `open ${rect.width}x${rect.height}@${rect.x},${rect.y}`);
       safeCall(`overlay:${id}:open`, () => adapter.onOpen(rect, opts));

@@ -123,6 +123,13 @@ fn set_web_page_hidden(wv: &Webview, hidden: bool) {
 fn apply_active_web_tab(app: &AppHandle, active: Option<(usize, Rect)>) {
     let next_active = active.map(|(idx, _)| idx as isize).unwrap_or(-1);
     let prev = ACTIVE_WEB_TAB.swap(next_active, Ordering::SeqCst);
+    if next_active != prev {
+        if next_active >= 0 {
+            crate::append_app_log("WEB", &format!("tab_show tab={next_active} prev={prev}"));
+        } else {
+            crate::append_app_log("WEB", &format!("hide_all prev={prev}"));
+        }
+    }
 
     for (idx, lbl) in WEB_LABELS.iter().enumerate() {
         let Some(wv) = app.get_webview(lbl) else {
@@ -241,6 +248,9 @@ pub async fn web_open(
     }
 
     let app_clone = app.clone();
+    if visible {
+        apply_active_web_tab(&app_clone, None);
+    }
     tokio::task::spawn_blocking(move || -> Result<bool, String> {
         let win = app_clone
             .get_window("main")
@@ -436,6 +446,7 @@ pub async fn web_reload(app: AppHandle, tab_id: usize) -> Result<bool, String> {
 #[tauri::command]
 pub async fn web_close_tab(app: AppHandle, tab_id: usize) -> Result<bool, String> {
     let label = label_for_tab(tab_id)?;
+    crate::append_app_log("WEB", &format!("close_tab tab={tab_id}"));
     if let Some(wv) = app.get_webview(label) {
         wv.close()
             .map_err(|e| format!("Error cerrando pestaña web: {}", e))?;
@@ -455,6 +466,7 @@ pub async fn web_close_tab(app: AppHandle, tab_id: usize) -> Result<bool, String
 
 #[tauri::command]
 pub async fn web_hibernate(app: AppHandle) -> Result<bool, String> {
+    crate::append_app_log("WEB", "hibernate");
     for lbl in WEB_LABELS {
         if let Some(wv) = app.get_webview(lbl) {
             wv.close()
