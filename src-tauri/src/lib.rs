@@ -1,18 +1,9 @@
-mod discord_webview;
-mod gemini_webview;
-mod web_webview;
-mod hls_proxy;
-mod hotkeys;
-mod kick_service;
-mod live_chat;
-mod storage;
-mod sys_metrics;
-mod tickets;
-mod twitch_service;
-mod watchparty_service;
-mod yt_auth;
-mod yt_service;
-mod ytm_service;
+mod core;
+mod media;
+mod platforms;
+mod social;
+mod webviews;
+mod youtube;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -477,7 +468,7 @@ async fn resolve_cached_toast_icon(url: &str) -> Option<String> {
     if dest.exists() {
         return Some(dest.to_string_lossy().to_string());
     }
-    let resp = crate::hls_proxy::shared_http()
+    let resp = crate::media::hls_proxy::shared_http()
         .get(clean)
         .timeout(Duration::from_secs(2))
         .send()
@@ -780,8 +771,8 @@ fn ping_v2() -> &'static str {
 }
 
 #[tauri::command]
-fn get_app_metrics() -> sys_metrics::AppMetricsSnapshot {
-    sys_metrics::collect_metrics()
+fn get_app_metrics() -> core::sys_metrics::AppMetricsSnapshot {
+    core::sys_metrics::collect_metrics()
 }
 
 #[tauri::command]
@@ -881,11 +872,11 @@ fn sync_brand_icons(
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     shutdown_toast_worker();
-    hotkeys::shutdown_hotkeys();
-    discord_webview::close_discord(&app);
-    gemini_webview::close_gemini(&app);
-    web_webview::close_web(&app);
-    watchparty_service::shutdown_watchparty();
+    core::hotkeys::shutdown_hotkeys();
+    webviews::discord::close_discord(&app);
+    webviews::gemini::close_gemini(&app);
+    webviews::browser::close_web(&app);
+    social::watchparty::shutdown_watchparty();
     if let Some(pf) = port_file_path() {
         let _ = fs::remove_file(pf);
     }
@@ -1460,27 +1451,6 @@ fn trigger_update_restart(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
-pub fn set_webview_memory_low(wv: &tauri::Webview, low: bool) {
-    let _ = wv.with_webview(move |pw| {
-        use webview2_com::Microsoft::Web::WebView2::Win32::{
-            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL,
-        };
-        use windows_core::Interface;
-        unsafe {
-            if let Ok(core) = pw.controller().CoreWebView2() {
-                if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
-                    let lvl = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL(if low { 1 } else { 0 });
-                    let _ = wv19.SetMemoryUsageTargetLevel(lvl);
-                }
-            }
-        }
-    });
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn set_webview_memory_low(_wv: &tauri::Webview, _low: bool) {}
-
 #[allow(deprecated)]
 pub fn ensure_rustls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1566,12 +1536,12 @@ pub fn run() {
                 .build(app)?;
 
             app.manage(TrayState(tray));
-            let init_state = storage::load_app_state().unwrap_or_default();
-            discord_webview::set_discord_notify_config(
+            let init_state = core::storage::load_app_state().unwrap_or_default();
+            webviews::discord::set_discord_notify_config(
                 init_state.discord_notify_mode.clone(),
                 init_state.discord_allowed_channels.clone(),
             );
-            hotkeys::start_hotkeys(app.handle().clone(), init_state.global_hotkeys);
+            core::hotkeys::start_hotkeys(app.handle().clone(), init_state.global_hotkeys);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1579,10 +1549,10 @@ pub fn run() {
                 std::sync::atomic::AtomicBool::new(false);
             match event {
                 WindowEvent::Focused(focused) => {
-                    discord_webview::on_main_focus_changed(window.app_handle(), *focused);
+                    webviews::discord::on_main_focus_changed(window.app_handle(), *focused);
                     if *focused && !window.is_minimized().unwrap_or(false) {
                         if let Some(wv) = window.app_handle().get_webview("main") {
-                            set_webview_memory_low(&wv, false);
+                            core::webview_host::set_webview_memory_low(&wv, false);
                         }
                     }
                 }
@@ -1594,43 +1564,43 @@ pub fn run() {
                         let app = window.app_handle();
                         if minimized {
                             for label in [
-                                discord_webview::DISCORD_LABEL,
-                                gemini_webview::GEMINI_LABEL,
+                                webviews::discord::DISCORD_LABEL,
+                                webviews::gemini::GEMINI_LABEL,
                             ] {
                                 if let Some(wv) = app.get_webview(label) {
-                                    set_webview_memory_low(&wv, true);
+                                    core::webview_host::set_webview_memory_low(&wv, true);
                                 }
                             }
-                            web_webview::set_all_web_memory_low(app, true);
-                            sys_metrics::schedule_trim_memory_delayed(1200);
+                            webviews::browser::set_all_web_memory_low(app, true);
+                            core::sys_metrics::schedule_trim_memory_delayed(1200);
                         } else {
                             if let Some(wv) = app.get_webview("main") {
-                                set_webview_memory_low(&wv, false);
+                                core::webview_host::set_webview_memory_low(&wv, false);
                             }
-                            if discord_webview::is_discord_visible() {
-                                if let Some(wv) = app.get_webview(discord_webview::DISCORD_LABEL) {
-                                    set_webview_memory_low(&wv, false);
+                            if webviews::discord::is_discord_visible() {
+                                if let Some(wv) = app.get_webview(webviews::discord::DISCORD_LABEL) {
+                                    core::webview_host::set_webview_memory_low(&wv, false);
                                 }
                             }
-                            if gemini_webview::is_gemini_visible() {
-                                if let Some(wv) = app.get_webview(gemini_webview::GEMINI_LABEL) {
-                                    set_webview_memory_low(&wv, false);
+                            if webviews::gemini::is_gemini_visible() {
+                                if let Some(wv) = app.get_webview(webviews::gemini::GEMINI_LABEL) {
+                                    core::webview_host::set_webview_memory_low(&wv, false);
                                 }
                             }
-                            web_webview::restore_active_web_memory(app);
+                            webviews::browser::restore_active_web_memory(app);
                         }
                     }
                 }
                 WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
                     shutdown_toast_worker();
-                    hotkeys::shutdown_hotkeys();
-                    discord_webview::close_discord(window.app_handle());
-                    gemini_webview::close_gemini(window.app_handle());
-                    web_webview::close_web(window.app_handle());
-                    watchparty_service::shutdown_watchparty();
-                    let _ = live_chat::close_live_chat();
-                    let _ = hls_proxy::hls_proxy_stop();
-                    yt_service::shutdown_ytdlp_worker();
+                    core::hotkeys::shutdown_hotkeys();
+                    webviews::discord::close_discord(window.app_handle());
+                    webviews::gemini::close_gemini(window.app_handle());
+                    webviews::browser::close_web(window.app_handle());
+                    social::watchparty::shutdown_watchparty();
+                    let _ = media::live_chat::close_live_chat();
+                    let _ = media::hls_proxy::hls_proxy_stop();
+                    youtube::video::shutdown_ytdlp_worker();
                     if let Some(pf) = port_file_path() {
                         let _ = fs::remove_file(pf);
                     }
@@ -1652,77 +1622,77 @@ pub fn run() {
             app_log,
             get_app_metrics,
             open_external_url,
-            storage::load_app_state,
-            storage::save_app_state,
-            tickets::tickets_list,
-            tickets::tickets_sync,
-            tickets::tickets_save,
-            twitch_service::twitch_get_streams,
-            twitch_service::twitch_get_channels_status,
-            twitch_service::twitch_search_channels,
-            twitch_service::twitch_resolve_stream,
-            kick_service::kick_get_streams,
-            kick_service::kick_get_channels_status,
-            kick_service::kick_search_channels,
-            kick_service::kick_get_categories,
-            kick_service::kick_get_category_streams,
-            kick_service::kick_resolve_stream,
-            hls_proxy::hls_proxy_stop,
-            live_chat::open_live_chat,
-            live_chat::close_live_chat,
-            yt_auth::yt_get_account_status,
-            yt_auth::yt_login_browser,
-            yt_auth::yt_cancel_login,
-            yt_auth::yt_logout,
-            yt_service::yt_get_home_feed,
-            yt_service::yt_search,
-            yt_service::yt_get_channel_page,
-            yt_service::yt_get_watch_meta,
-            yt_service::yt_resolve_stream,
-            yt_service::yt_prefetch_stream,
-            yt_service::yt_check_favorites_uploads,
-            ytm_service::ytm_get_home,
-            ytm_service::ytm_search,
-            ytm_service::ytm_get_library,
-            ytm_service::ytm_get_history,
-            ytm_service::ytm_get_radio,
-            ytm_service::ytm_get_playlist,
-            ytm_service::ytm_get_artist,
-            ytm_service::ytm_get_lyrics,
-            ytm_service::ytm_resolve_audio,
-            ytm_service::ytm_resolve_audio_bg,
-            discord_webview::discord_open,
-            discord_webview::discord_set_bounds,
-            discord_webview::discord_hibernate,
-            discord_webview::discord_reload,
-            discord_webview::discord_is_mounted,
-            discord_webview::dc_js_log,
-            discord_webview::update_discord_notify_config,
-            gemini_webview::gemini_open,
-            gemini_webview::gemini_set_bounds,
-            gemini_webview::gemini_hibernate,
-            gemini_webview::gemini_reload,
-            gemini_webview::gemini_is_mounted,
-            web_webview::web_open,
-            web_webview::web_navigate,
-            web_webview::web_set_bounds,
-            web_webview::web_hide_all,
-            web_webview::web_back,
-            web_webview::web_forward,
-            web_webview::web_reload,
-            web_webview::web_close_tab,
-            web_webview::web_hibernate,
-            web_webview::web_is_mounted,
-            watchparty_service::wp_get_status,
-            watchparty_service::wp_connect,
-            watchparty_service::wp_disconnect,
-            watchparty_service::wp_update_presence,
-            watchparty_service::wp_set_friends,
-            watchparty_service::wp_lookup_code,
-            watchparty_service::wp_join_music_party,
-            watchparty_service::wp_leave_music_party,
-            watchparty_service::wp_party_sync,
-            hotkeys::update_global_hotkeys
+            core::storage::load_app_state,
+            core::storage::save_app_state,
+            social::tickets::tickets_list,
+            social::tickets::tickets_sync,
+            social::tickets::tickets_save,
+            platforms::twitch::twitch_get_streams,
+            platforms::twitch::twitch_get_channels_status,
+            platforms::twitch::twitch_search_channels,
+            platforms::twitch::twitch_resolve_stream,
+            platforms::kick::kick_get_streams,
+            platforms::kick::kick_get_channels_status,
+            platforms::kick::kick_search_channels,
+            platforms::kick::kick_get_categories,
+            platforms::kick::kick_get_category_streams,
+            platforms::kick::kick_resolve_stream,
+            media::hls_proxy::hls_proxy_stop,
+            media::live_chat::open_live_chat,
+            media::live_chat::close_live_chat,
+            youtube::auth::yt_get_account_status,
+            youtube::auth::yt_login_browser,
+            youtube::auth::yt_cancel_login,
+            youtube::auth::yt_logout,
+            youtube::video::yt_get_home_feed,
+            youtube::video::yt_search,
+            youtube::video::yt_get_channel_page,
+            youtube::video::yt_get_watch_meta,
+            youtube::video::yt_resolve_stream,
+            youtube::video::yt_prefetch_stream,
+            youtube::video::yt_check_favorites_uploads,
+            youtube::music::ytm_get_home,
+            youtube::music::ytm_search,
+            youtube::music::ytm_get_library,
+            youtube::music::ytm_get_history,
+            youtube::music::ytm_get_radio,
+            youtube::music::ytm_get_playlist,
+            youtube::music::ytm_get_artist,
+            youtube::music::ytm_get_lyrics,
+            youtube::music::ytm_resolve_audio,
+            youtube::music::ytm_resolve_audio_bg,
+            webviews::discord::discord_open,
+            webviews::discord::discord_set_bounds,
+            webviews::discord::discord_hibernate,
+            webviews::discord::discord_reload,
+            webviews::discord::discord_is_mounted,
+            webviews::discord::dc_js_log,
+            webviews::discord::update_discord_notify_config,
+            webviews::gemini::gemini_open,
+            webviews::gemini::gemini_set_bounds,
+            webviews::gemini::gemini_hibernate,
+            webviews::gemini::gemini_reload,
+            webviews::gemini::gemini_is_mounted,
+            webviews::browser::web_open,
+            webviews::browser::web_navigate,
+            webviews::browser::web_set_bounds,
+            webviews::browser::web_hide_all,
+            webviews::browser::web_back,
+            webviews::browser::web_forward,
+            webviews::browser::web_reload,
+            webviews::browser::web_close_tab,
+            webviews::browser::web_hibernate,
+            webviews::browser::web_is_mounted,
+            social::watchparty::wp_get_status,
+            social::watchparty::wp_connect,
+            social::watchparty::wp_disconnect,
+            social::watchparty::wp_update_presence,
+            social::watchparty::wp_set_friends,
+            social::watchparty::wp_lookup_code,
+            social::watchparty::wp_join_music_party,
+            social::watchparty::wp_leave_music_party,
+            social::watchparty::wp_party_sync,
+            core::hotkeys::update_global_hotkeys
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar SwiftPlay v2");

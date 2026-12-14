@@ -135,28 +135,28 @@ fn apply_active_web_tab(app: &AppHandle, active: Option<(usize, Rect)>) {
                     size: rect.size,
                 });
                 let _ = wv.show();
-                crate::set_webview_memory_low(&wv, false);
+                crate::core::webview_host::set_webview_memory_low(&wv, false);
                 set_web_page_hidden(&wv, false);
                 continue;
             }
         }
         let _ = wv.hide();
         set_web_page_hidden(&wv, true);
-        crate::set_webview_memory_low(&wv, true);
+        crate::core::webview_host::set_webview_memory_low(&wv, true);
     }
 
     if active.is_some() {
-        crate::discord_webview::sync_zorder_for_app(app);
+        crate::core::webview_host::sync_zorder_for_app(app);
     } else if prev >= 0 {
         focus_main_webview(app);
-        crate::sys_metrics::schedule_trim_memory_delayed(1500);
+        crate::core::sys_metrics::schedule_trim_memory_delayed(1500);
     }
 }
 
 pub fn set_all_web_memory_low(app: &AppHandle, low: bool) {
     for lbl in WEB_LABELS {
         if let Some(wv) = app.get_webview(lbl) {
-            crate::set_webview_memory_low(&wv, low);
+            crate::core::webview_host::set_webview_memory_low(&wv, low);
         }
     }
 }
@@ -166,7 +166,7 @@ pub fn restore_active_web_memory(app: &AppHandle) {
     if idx >= 0 {
         if let Some(lbl) = WEB_LABELS.get(idx as usize) {
             if let Some(wv) = app.get_webview(lbl) {
-                crate::set_webview_memory_low(&wv, false);
+                crate::core::webview_host::set_webview_memory_low(&wv, false);
             }
         }
     }
@@ -224,7 +224,7 @@ pub async fn web_open(
 
     if let Some(existing) = app.get_webview(label) {
         if has_explicit_url {
-            crate::set_webview_memory_low(&existing, false);
+            crate::core::webview_host::set_webview_memory_low(&existing, false);
             let _ = existing.eval("try{window.stop();}catch(_){}");
             let _ = existing.navigate(parsed_url);
         }
@@ -235,7 +235,7 @@ pub async fn web_open(
         } else {
             let _ = existing.hide();
             set_web_page_hidden(&existing, true);
-            crate::set_webview_memory_low(&existing, true);
+            crate::core::webview_host::set_webview_memory_low(&existing, true);
         }
         return Ok(true);
     }
@@ -323,7 +323,7 @@ pub async fn web_open(
                 }
                 if matches!(new_url.scheme(), "http" | "https") {
                     if let Some(wv) = app_nw.get_webview(label) {
-                        crate::set_webview_memory_low(&wv, false);
+                        crate::core::webview_host::set_webview_memory_low(&wv, false);
                         let _ = wv.eval("try{window.stop();}catch(_){}");
                         let _ = wv.navigate(new_url);
                     }
@@ -349,7 +349,7 @@ pub async fn web_open(
             if let Some(wv) = app_clone.get_webview(label) {
                 let _ = wv.hide();
                 set_web_page_hidden(&wv, true);
-                crate::set_webview_memory_low(&wv, true);
+                crate::core::webview_host::set_webview_memory_low(&wv, true);
             }
         }
         Ok(true)
@@ -363,7 +363,7 @@ pub async fn web_navigate(app: AppHandle, tab_id: usize, url: String) -> Result<
     let label = label_for_tab(tab_id)?;
     let parsed_url = parse_target_url(Some(url))?;
     if let Some(wv) = app.get_webview(label) {
-        crate::set_webview_memory_low(&wv, false);
+        crate::core::webview_host::set_webview_memory_low(&wv, false);
         let _ = wv.eval("try{window.stop();}catch(_){}");
         wv.navigate(parsed_url)
             .map_err(|e| format!("Error navegando: {}", e))?;
@@ -448,7 +448,7 @@ pub async fn web_close_tab(app: AppHandle, tab_id: usize) -> Result<bool, String
     ).is_ok()
     {
         focus_main_webview(&app);
-        crate::sys_metrics::schedule_trim_memory_delayed(1500);
+        crate::core::sys_metrics::schedule_trim_memory_delayed(1500);
     }
     Ok(true)
 }
@@ -464,7 +464,7 @@ pub async fn web_hibernate(app: AppHandle) -> Result<bool, String> {
     if ACTIVE_WEB_TAB.swap(-1, Ordering::SeqCst) >= 0 {
         focus_main_webview(&app);
     }
-    crate::sys_metrics::schedule_trim_memory_delayed(1500);
+    crate::core::sys_metrics::schedule_trim_memory_delayed(1500);
     Ok(true)
 }
 

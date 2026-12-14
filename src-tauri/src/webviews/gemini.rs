@@ -131,16 +131,16 @@ pub fn gemini_open(
             if visible {
                 let was_visible = GEMINI_VISIBLE.swap(true, Ordering::SeqCst);
                 let _ = existing.show();
-                crate::discord_webview::sync_zorder_for_app(&app_mt);
+                crate::core::webview_host::sync_zorder_for_app(&app_mt);
                 if !was_visible {
-                    crate::set_webview_memory_low(&existing, false);
+                    crate::core::webview_host::set_webview_memory_low(&existing, false);
                 }
             } else {
                 let _ = existing.hide();
                 if GEMINI_VISIBLE.swap(false, Ordering::SeqCst) {
                     focus_main_webview(&app_mt);
-                    crate::set_webview_memory_low(&existing, true);
-                    crate::sys_metrics::schedule_trim_memory_delayed(1500);
+                    crate::core::webview_host::set_webview_memory_low(&existing, true);
+                    crate::core::sys_metrics::schedule_trim_memory_delayed(1500);
                 }
             }
         });
@@ -226,13 +226,13 @@ pub fn gemini_open(
                         position: Position::Logical(LogicalPosition::new(px, py)),
                         size: Size::Logical(LogicalSize::new(pw, ph)),
                     });
-                    crate::discord_webview::sync_zorder_for_app(&app_mt);
-                    crate::set_webview_memory_low(&child, false);
+                    crate::core::webview_host::sync_zorder_for_app(&app_mt);
+                    crate::core::webview_host::set_webview_memory_low(&child, false);
                 } else {
                     GEMINI_VISIBLE.store(false, Ordering::SeqCst);
                     let _ = child.hide();
-                    crate::set_webview_memory_low(&child, true);
-                    crate::sys_metrics::schedule_trim_memory_delayed(1500);
+                    crate::core::webview_host::set_webview_memory_low(&child, true);
+                    crate::core::sys_metrics::schedule_trim_memory_delayed(1500);
                 }
             });
             Ok(())
@@ -285,16 +285,16 @@ pub fn gemini_set_bounds(
                 size: Size::Logical(LogicalSize::new(rw, rh)),
             });
             let _ = wv.show();
-            crate::discord_webview::sync_zorder_for_app(&app_mt);
+            crate::core::webview_host::sync_zorder_for_app(&app_mt);
             if !was_visible {
-                crate::set_webview_memory_low(&wv, false);
+                crate::core::webview_host::set_webview_memory_low(&wv, false);
             }
         } else {
             let _ = wv.hide();
             if GEMINI_VISIBLE.swap(false, Ordering::SeqCst) {
                 focus_main_webview(&app_mt);
-                crate::set_webview_memory_low(&wv, true);
-                crate::sys_metrics::schedule_trim_memory_delayed(1500);
+                crate::core::webview_host::set_webview_memory_low(&wv, true);
+                crate::core::sys_metrics::schedule_trim_memory_delayed(1500);
             }
         }
     });

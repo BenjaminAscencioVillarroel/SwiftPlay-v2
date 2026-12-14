@@ -96,7 +96,7 @@ async fn run_twitch_chat(app: AppHandle, channel: String) {
         "https://recent-messages.robotty.de/api/v2/recent-messages/{channel}?limit=20"
     );
     let hist_fut = async {
-        let Ok(resp) = crate::hls_proxy::shared_http()
+        let Ok(resp) = crate::media::hls_proxy::shared_http()
             .get(&hist_url)
             .timeout(Duration::from_millis(1800))
             .send()
@@ -423,7 +423,7 @@ async fn run_kick_chat(app: AppHandle, channel: String, chatroom_opt: Option<u64
     );
 
     let ch_url = format!("https://kick.com/api/v2/channels/{channel}");
-    let ch_json = match crate::kick_service::fetch_kick_json(&ch_url).await {
+    let ch_json = match crate::platforms::kick::fetch_kick_json(&ch_url).await {
         Ok(v) => v,
         Err(e) => {
             let _ = app.emit(
@@ -460,7 +460,7 @@ async fn run_kick_chat(app: AppHandle, channel: String, chatroom_opt: Option<u64
 
     // 1. Seed initial recent messages immediately
     let hist_url = format!("https://kick.com/api/v2/channels/{channel_id}/messages");
-    if let Ok(hist) = crate::kick_service::fetch_kick_json(&hist_url).await {
+    if let Ok(hist) = crate::platforms::kick::fetch_kick_json(&hist_url).await {
         if let Some(arr) = hist.pointer("/data/messages").and_then(|v| v.as_array()) {
             for m in arr.iter().rev() {
                 emit_kick_msg_obj(&app, m, &mut seen_ids, &mut seen_order);
@@ -477,13 +477,13 @@ async fn run_kick_chat(app: AppHandle, channel: String, chatroom_opt: Option<u64
         0x219u16,
         channel_id
     );
-    let auth_res = crate::kick_service::post_kick_json(
+    let auth_res = crate::platforms::kick::post_kick_json(
         "https://web.kick.com/api/v1/realtime/auth/connection",
         json!({ "client_id": client_id }),
     )
     .await;
 
-    let conn_res = crate::kick_service::post_kick_json(
+    let conn_res = crate::platforms::kick::post_kick_json(
         &format!("https://web.kick.com/api/v1/realtime/channels/{channel_id}/chat/connection"),
         json!({
             "client": { "id": client_id, "type": "web" },
@@ -582,7 +582,7 @@ async fn run_kick_chat(app: AppHandle, channel: String, chatroom_opt: Option<u64
         },
     );
     loop {
-        if let Ok(resp) = crate::kick_service::fetch_kick_json(&hist_url).await {
+        if let Ok(resp) = crate::platforms::kick::fetch_kick_json(&hist_url).await {
             if let Some(arr) = resp.pointer("/data/messages").and_then(|v| v.as_array()) {
                 for m in arr.iter().rev() {
                     emit_kick_msg_obj(&app, m, &mut seen_ids, &mut seen_order);

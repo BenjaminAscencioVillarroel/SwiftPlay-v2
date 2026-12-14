@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
-use crate::hls_proxy::{
+use crate::media::hls_proxy::{
     ensure_proxy_started, extract_attr, extract_attr_unquoted, make_proxy_m3u8_url,
     parse_hls_master, parse_utc_timestamp_unix, register_media_url, register_virtual_master,
     shared_http,
 };
-use crate::yt_auth::{build_innertube_headers, extract_text_val, TempCookieGuard};
+use crate::youtube::auth::{build_innertube_headers, extract_text_val, TempCookieGuard};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YtVideoItem {
@@ -1773,7 +1773,7 @@ pub(crate) fn run_ytdlp_dump(
     audio_only: bool,
 ) -> Result<Value, String> {
     let ck_hash = if use_cookies {
-        crate::yt_auth::load_session_cookies()
+        crate::youtube::auth::load_session_cookies()
             .map(|c| fnv1a_64_hex(c.as_bytes()))
             .unwrap_or_default()
     } else {
@@ -2478,7 +2478,7 @@ async fn yt_resolve_stream_uncached(
     let url = format!("https://www.youtube.com/watch?v={vid}");
 
     let info: Value = tokio::task::spawn_blocking(move || {
-        let is_auth = crate::yt_auth::is_authenticated();
+        let is_auth = crate::youtube::auth::is_authenticated();
         if is_auth {
             match run_ytdlp_dump(&ytdlp, &url, true, false) {
                 Ok(v_auth) if has_playable_formats(&v_auth, false) => return Ok(v_auth),
@@ -3101,8 +3101,8 @@ mod tests {
         for vid in ["aqz-KE-bpKQ", "OpoherKhQzY"] {
             let url = format!("https://www.youtube.com/watch?v={vid}");
             let t0 = Instant::now();
-            let res = run_ytdlp_dump(&ytdlp, &url, crate::yt_auth::is_authenticated(), false);
-            println!("[PROBE] {vid} auth={} took={}ms", crate::yt_auth::is_authenticated(), t0.elapsed().as_millis());
+            let res = run_ytdlp_dump(&ytdlp, &url, crate::youtube::auth::is_authenticated(), false);
+            println!("[PROBE] {vid} auth={} took={}ms", crate::youtube::auth::is_authenticated(), t0.elapsed().as_millis());
             match res {
                 Ok(v) => {
                     let fmts = v.get("formats").and_then(|f| f.as_array()).cloned().unwrap_or_default();

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::hls_proxy::{shared_http, DEFAULT_UA};
+use crate::media::hls_proxy::{shared_http, DEFAULT_UA};
 
 const ALLOWED_COOKIE_DOMAINS: &[&str] = &[
     ".youtube.com",

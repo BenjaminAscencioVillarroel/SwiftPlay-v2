@@ -1,9 +1,9 @@
-use crate::hls_proxy::{
+use crate::media::hls_proxy::{
     ensure_proxy_started, extract_attr, extract_attr_unquoted, make_proxy_m3u8_url,
     register_media_url, shared_http,
 };
-use crate::yt_auth::{build_innertube_headers, extract_text_val, is_authenticated};
-use crate::yt_service::{
+use crate::youtube::auth::{build_innertube_headers, extract_text_val, is_authenticated};
+use crate::youtube::video::{
     find_ytdlp_exe, get_yt_visitor_data, is_visionos_gated, note_visionos_login_required,
     note_visionos_ok, run_ytdlp_dump,
 };
@@ -1893,7 +1893,7 @@ async fn resolve_ytdlp_audio(video_id: &str) -> Result<CachedAudioEntry, String>
         };
         let abr = f.get("abr").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
         let ext = f.get("ext").and_then(|v| v.as_str()).unwrap_or("");
-        let mut score = abr + (crate::yt_service::original_audio_score(f) as i64);
+        let mut score = abr + (crate::youtube::video::original_audio_score(f) as i64);
         if ext == "m4a" || acodec.contains("mp4a") {
             score += 500;
         } else if ext == "webm" || acodec.contains("opus") {

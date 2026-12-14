@@ -1106,11 +1106,11 @@ https://cdn.example.com/audio.m3u8
 
     #[tokio::test]
     async fn test_twitch_and_kick_live_resolve() {
-        let tw = crate::twitch_service::twitch_get_streams("ES".into(), Some(48))
+        let tw = crate::platforms::twitch::twitch_get_streams("ES".into(), Some(48))
             .await
             .expect("twitch_get_streams should succeed");
         assert!(tw.len() >= 25, "expected paginated Twitch ES streams, got {}", tw.len());
-        let tw_res = crate::twitch_service::twitch_resolve_stream(tw[0].login.clone(), Some("720".into()), Some(false))
+        let tw_res = crate::platforms::twitch::twitch_resolve_stream(tw[0].login.clone(), Some("720".into()), Some(false))
             .await
             .expect("twitch_resolve_stream should succeed");
         assert!(tw_res.proxy_url.starts_with("http://127.0.0.1:"));
@@ -1121,11 +1121,11 @@ https://cdn.example.com/audio.m3u8
         let txt = m3u8_resp.text().await.unwrap();
         assert!(txt.contains("#EXTM3U"));
 
-        let kk = crate::kick_service::kick_get_streams("ES".into(), Some(6))
+        let kk = crate::platforms::kick::kick_get_streams("ES".into(), Some(6))
             .await
             .expect("kick_get_streams should succeed");
         assert!(!kk.is_empty(), "expected live Kick ES streams");
-        let kk_res = crate::kick_service::kick_resolve_stream(kk[0].login.clone(), Some("best".into()), Some(false))
+        let kk_res = crate::platforms::kick::kick_resolve_stream(kk[0].login.clone(), Some("best".into()), Some(false))
             .await
             .expect("kick_resolve_stream should succeed");
         assert!(kk_res.proxy_url.starts_with("http://127.0.0.1:"));
@@ -1133,29 +1133,29 @@ https://cdn.example.com/audio.m3u8
         assert!(kk_res.variants.iter().all(|v| !v.is_audio_only));
 
         // Verify Kick channel messages endpoint returns real chat messages
-        let ch_json = crate::kick_service::fetch_kick_json(&format!("https://kick.com/api/v2/channels/{}", kk[0].login))
+        let ch_json = crate::platforms::kick::fetch_kick_json(&format!("https://kick.com/api/v2/channels/{}", kk[0].login))
             .await
             .expect("kick channel json");
         let ch_id = ch_json["id"].as_u64().expect("kick channel id");
-        let msgs_json = crate::kick_service::fetch_kick_json(&format!("https://kick.com/api/v2/channels/{ch_id}/messages"))
+        let msgs_json = crate::platforms::kick::fetch_kick_json(&format!("https://kick.com/api/v2/channels/{ch_id}/messages"))
             .await
             .expect("kick messages json");
         let msg_count = msgs_json.pointer("/data/messages").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
         assert!(msg_count > 0, "expected real Kick chat messages");
 
-        let srch_aa = crate::kick_service::kick_search_channels("aa".into())
+        let srch_aa = crate::platforms::kick::kick_search_channels("aa".into())
             .await
             .expect("kick_search_channels aa");
         assert!(!srch_aa.streams.is_empty(), "expected live streams for 'aa'");
         assert!(srch_aa.channels.len() > 1, "expected multiple channels for 'aa'");
 
-        let srch = crate::kick_service::kick_search_channels("rakyzlol".into())
+        let srch = crate::platforms::kick::kick_search_channels("rakyzlol".into())
             .await
             .expect("kick_search_channels should succeed");
         let rakyz = srch.channels.iter().find(|c| c.login == "rakyzlol").expect("rakyzlol found");
         assert!(rakyz.followers > 0, "expected followers on Kick search");
 
-        let tw_srch = crate::twitch_service::twitch_search_channels("ibai".into())
+        let tw_srch = crate::platforms::twitch::twitch_search_channels("ibai".into())
             .await
             .expect("twitch_search_channels");
         assert!(!tw_srch.channels.is_empty());

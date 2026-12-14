@@ -944,113 +944,6 @@ fn open_url_external(url: &str) {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn ensure_child_zorder(parent_hwnd: isize) {
-    if parent_hwnd == 0 {
-        return;
-    }
-    #[repr(C)]
-    #[derive(Default)]
-    struct RectW {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
-    const GWL_STYLE: i32 = -16;
-    const WS_CLIPSIBLINGS: i32 = 0x04000000;
-    const SWP_NOSIZE: u32 = 0x0001;
-    const SWP_NOMOVE: u32 = 0x0002;
-    const SWP_NOACTIVATE: u32 = 0x0010;
-    const SWP_FRAMECHANGED: u32 = 0x0020;
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn FindWindowExW(
-            parent: isize,
-            child_after: isize,
-            class_name: *const u16,
-            window_name: *const u16,
-        ) -> isize;
-        fn GetWindowLongW(hwnd: isize, n_index: i32) -> i32;
-        fn SetWindowLongW(hwnd: isize, n_index: i32, dw_new_long: i32) -> i32;
-        fn IsWindowVisible(hwnd: isize) -> i32;
-        fn GetClientRect(hwnd: isize, rect: *mut RectW) -> i32;
-        fn SetWindowPos(
-            hwnd: isize,
-            insert_after: isize,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            flags: u32,
-        ) -> i32;
-    }
-
-    let mut class_utf16: Vec<u16> = "WRY_WEBVIEW".encode_utf16().collect();
-    class_utf16.push(0);
-
-    unsafe {
-        let mut p_rect = RectW::default();
-        GetClientRect(parent_hwnd, &mut p_rect);
-        let p_w = p_rect.right - p_rect.left;
-        let p_h = p_rect.bottom - p_rect.top;
-
-        let mut cur = FindWindowExW(parent_hwnd, 0, class_utf16.as_ptr(), std::ptr::null());
-        let mut child_to_raise: isize = 0;
-        while cur != 0 {
-            let st = GetWindowLongW(cur, GWL_STYLE);
-            if (st & WS_CLIPSIBLINGS) == 0 {
-                SetWindowLongW(cur, GWL_STYLE, st | WS_CLIPSIBLINGS);
-                SetWindowPos(
-                    cur,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
-            }
-            let mut c_rect = RectW::default();
-            if IsWindowVisible(cur) != 0 && GetClientRect(cur, &mut c_rect) != 0 {
-                let c_w = c_rect.right - c_rect.left;
-                let c_h = c_rect.bottom - c_rect.top;
-                if c_w < p_w || c_h < p_h {
-                    child_to_raise = cur;
-                }
-            }
-            cur = FindWindowExW(parent_hwnd, cur, class_utf16.as_ptr(), std::ptr::null());
-        }
-        if child_to_raise != 0 {
-            SetWindowPos(
-                child_to_raise,
-                0,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        }
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn ensure_child_zorder(_parent_hwnd: isize) {}
-
-pub fn sync_zorder_for_app(app: &AppHandle) {
-    #[cfg(target_os = "windows")]
-    if let Some(win) = app.get_window("main") {
-        if let Ok(hwnd) = win.hwnd() {
-            let hwnd_val = hwnd.0 as isize;
-            let _ = win.run_on_main_thread(move || {
-                ensure_child_zorder(hwnd_val);
-            });
-        }
-    }
-}
-
 pub fn close_discord(app: &AppHandle) {
     DISCORD_VISIBLE.store(false, Ordering::SeqCst);
     if let Some(wv) = app.get_webview(DISCORD_LABEL) {
@@ -1092,20 +985,20 @@ pub async fn discord_open(
                 #[cfg(target_os = "windows")]
                 if let Some(win) = app_mt.get_window("main") {
                     if let Ok(hwnd) = win.hwnd() {
-                        ensure_child_zorder(hwnd.0 as isize);
+                        crate::core::webview_host::ensure_child_zorder(hwnd.0 as isize);
                     }
                 }
                 if !was_visible {
                     sync_discord_unfocused_flag(&app_mt);
-                    crate::set_webview_memory_low(&existing, false);
+                    crate::core::webview_host::set_webview_memory_low(&existing, false);
                 }
             } else {
                 let _ = existing.hide();
                 if DISCORD_VISIBLE.swap(false, Ordering::SeqCst) {
                     focus_main_webview(&app_mt);
                     sync_discord_unfocused_flag(&app_mt);
-                    crate::set_webview_memory_low(&existing, true);
-                    crate::sys_metrics::schedule_trim_memory_delayed(1500);
+                    crate::core::webview_host::set_webview_memory_low(&existing, true);
+                    crate::core::sys_metrics::schedule_trim_memory_delayed(1500);
                 }
             }
         });
@@ -1261,10 +1154,10 @@ pub async fn discord_open(
                 position: Position::Logical(LogicalPosition::new(px, py)),
                 size: Size::Logical(LogicalSize::new(pw, ph)),
             });
-            sync_zorder_for_app(&app_clone);
+            crate::core::webview_host::sync_zorder_for_app(&app_clone);
             sync_discord_unfocused_flag(&app_clone);
             sync_discord_allowlist_flag(&app_clone);
-            crate::set_webview_memory_low(&child, false);
+            crate::core::webview_host::set_webview_memory_low(&child, false);
         } else {
             DISCORD_VISIBLE.store(false, Ordering::SeqCst);
             let _ = child.hide();
@@ -1312,20 +1205,20 @@ pub fn discord_set_bounds(
             #[cfg(target_os = "windows")]
             if let Some(win) = app_mt.get_window("main") {
                 if let Ok(hwnd) = win.hwnd() {
-                    ensure_child_zorder(hwnd.0 as isize);
+                    crate::core::webview_host::ensure_child_zorder(hwnd.0 as isize);
                 }
             }
             if !was_visible {
                 sync_discord_unfocused_flag(&app_mt);
-                crate::set_webview_memory_low(&wv, false);
+                crate::core::webview_host::set_webview_memory_low(&wv, false);
             }
         } else {
             let _ = wv.hide();
             if DISCORD_VISIBLE.swap(false, Ordering::SeqCst) {
                 focus_main_webview(&app_mt);
                 sync_discord_unfocused_flag(&app_mt);
-                crate::set_webview_memory_low(&wv, true);
-                crate::sys_metrics::schedule_trim_memory_delayed(1500);
+                crate::core::webview_host::set_webview_memory_low(&wv, true);
+                crate::core::sys_metrics::schedule_trim_memory_delayed(1500);
             }
         }
     });

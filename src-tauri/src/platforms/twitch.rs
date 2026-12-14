@@ -1,4 +1,4 @@
-use crate::hls_proxy::{
+use crate::media::hls_proxy::{
     ensure_proxy_started, make_proxy_m3u8_url, parse_hls_master, parse_utc_timestamp_unix,
     pick_variant, shared_http, LiveChannelItem, ResolvedLiveStream, SearchResponse, StreamVariant,
 };

@@ -1,4 +1,4 @@
-use crate::storage::GlobalHotkeysConfig;
+use crate::core::storage::GlobalHotkeysConfig;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
@@ -110,8 +110,8 @@ pub fn parse_hotkey(spec: &str) -> Option<ParsedHotkey> {
 
 fn dispatch_action(app: &AppHandle, action: &'static str) {
     match action {
-        "discord_mute" => crate::discord_webview::toggle_discord_mute(app),
-        "discord_deafen" => crate::discord_webview::toggle_discord_deafen(app),
+        "discord_mute" => crate::webviews::discord::toggle_discord_mute(app),
+        "discord_deafen" => crate::webviews::discord::toggle_discord_deafen(app),
         "music_toggle" | "music_next" | "music_prev" => {
             let _ = app.emit(
                 "global-hotkey",
