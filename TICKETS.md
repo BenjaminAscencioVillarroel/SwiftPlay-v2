@@ -63,6 +63,7 @@
       "priority": "low",
       "status": "pending",
       "author": "BenjaminAscencioVillarroel",
+      "assignee": "",
       "created_at": "2026-12-14 02:15",
       "resolved_at": "",
       "updated_at_ms": 1797225353234
@@ -76,6 +77,7 @@
       "priority": "low",
       "status": "pending",
       "author": "BenjaminAscencioVillarroel",
+      "assignee": "",
       "created_at": "2026-12-13 02:11",
       "resolved_at": "",
       "updated_at_ms": 1797138710822
@@ -89,6 +91,7 @@
       "priority": "low",
       "status": "pending",
       "author": "BenjaminAscencioVillarroel",
+      "assignee": "",
       "created_at": "2026-12-13 02:01",
       "resolved_at": "",
       "updated_at_ms": 1797138100523
@@ -102,6 +105,7 @@
       "priority": "normal",
       "status": "resolved",
       "author": "BenjaminAscencioVillarroel",
+      "assignee": "",
       "created_at": "2026-12-12 21:47",
       "resolved_at": "2026-12-12 22:29",
       "updated_at_ms": 1797125340000
@@ -115,6 +119,7 @@
       "priority": "high",
       "status": "resolved",
       "author": "BenjaminAscencioVillarroel",
+      "assignee": "",
       "created_at": "2026-12-12 21:42",
       "resolved_at": "2026-12-12 22:29",
       "updated_at_ms": 1797125340000
@@ -128,6 +133,7 @@
       "priority": "normal",
       "status": "resolved",
       "author": "Pablo Carrasco",
+      "assignee": "",
       "created_at": "2026-12-10 02:13",
       "resolved_at": "2026-12-12 00:08",
       "updated_at_ms": 1797044880000
@@ -141,6 +147,7 @@
       "priority": "normal",
       "status": "resolved",
       "author": "BenjaminAscencioVillarroel",
+      "assignee": "",
       "created_at": "2026-12-10 17:40",
       "resolved_at": "2026-12-12 00:08",
       "updated_at_ms": 1797044880000
@@ -154,6 +161,7 @@
       "priority": "low",
       "status": "resolved",
       "author": "BenjaminAscencioVillarroel",
+      "assignee": "",
       "created_at": "2026-12-10 03:49",
       "resolved_at": "2026-12-12 00:08",
       "updated_at_ms": 1797044880000
