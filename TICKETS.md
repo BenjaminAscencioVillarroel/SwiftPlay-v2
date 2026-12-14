@@ -3,19 +3,9 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 3 · **Resueltos:** 5
+- **Pendientes:** 1 · **Resueltos:** 7
 
 ## 🔴 Tickets Pendientes
-
-### - [ ] #T-BE-0RYH5Y · [YT Music] [Mejora / Agregar] [Prioridad: Baja] — retroceso
-- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-14 02:15
-- **Detalle:**
-  al retroceder la musica que el primer input sea el inicio de la cancion y si se apreta denuevo antes de los primeros 5 setgundos de la cancion que te devuelva una
-
-### - [ ] #T-BE-YX3QR0 · [YT Music] [Fallo / Arreglar] [Prioridad: Baja] — Animacion yt music
-- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-13 02:11
-- **Detalle:**
-  al momenot de minimizar la cancion que se esta escuhcando no tienen animacion la feed del yt music, hay que agregarle la animacion
 
 ### - [ ] #T-BE-YWMS55 · [General] [Mejora / Agregar] [Prioridad: Baja] — reinicio
 - **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-13 02:01
@@ -25,6 +15,16 @@
 ---
 
 ## ✅ Tickets Resueltos
+
+### - [x] #T-BE-YX3QR0 · [YT Music] [Fallo / Arreglar] — Animacion yt music
+- **Autor:** BenjaminAscencioVillarroel · **Resuelto:** 2026-12-14 03:50
+- **Detalle:**
+  al momenot de minimizar la cancion que se esta escuhcando no tienen animacion la feed del yt music, hay que agregarle la animacion
+
+### - [x] #T-BE-0RYH5Y · [YT Music] [Mejora / Agregar] — retroceso
+- **Autor:** BenjaminAscencioVillarroel · **Resuelto:** 2026-12-14 03:50
+- **Detalle:**
+  al retroceder la musica que el primer input sea el inicio de la cancion y si se apreta denuevo antes de los primeros 5 setgundos de la cancion que te devuelva una
 
 ### - [x] #T-BE-YKVN3G · [WatchParty] [Mejora / Agregar] — ajustar WP
 - **Autor:** BenjaminAscencioVillarroel · **Resuelto:** 2026-12-12 22:29
@@ -55,34 +55,6 @@
 {
   "items": [
     {
-      "id": "T-BE-0RYH5Y",
-      "title": "retroceso",
-      "description": "al retroceder la musica que el primer input sea el inicio de la cancion y si se apreta denuevo antes de los primeros 5 setgundos de la cancion que te devuelva una",
-      "kind": "feature",
-      "platform": "YT Music",
-      "priority": "low",
-      "status": "pending",
-      "author": "BenjaminAscencioVillarroel",
-      "assignee": "",
-      "created_at": "2026-12-14 02:15",
-      "resolved_at": "",
-      "updated_at_ms": 1797225353234
-    },
-    {
-      "id": "T-BE-YX3QR0",
-      "title": "Animacion yt music",
-      "description": "al momenot de minimizar la cancion que se esta escuhcando no tienen animacion la feed del yt music, hay que agregarle la animacion",
-      "kind": "bug",
-      "platform": "YT Music",
-      "priority": "low",
-      "status": "pending",
-      "author": "BenjaminAscencioVillarroel",
-      "assignee": "",
-      "created_at": "2026-12-13 02:11",
-      "resolved_at": "",
-      "updated_at_ms": 1797138710822
-    },
-    {
       "id": "T-BE-YWMS55",
       "title": "reinicio",
       "description": "que al momento de reiniciar desde la app con el boton, que te diga si es build lopcal desde el git o si es que no hay, para tener un feedback y saber de donde son los cambios",
@@ -95,6 +67,34 @@
       "created_at": "2026-12-13 02:01",
       "resolved_at": "",
       "updated_at_ms": 1797138100523
+    },
+    {
+      "id": "T-BE-YX3QR0",
+      "title": "Animacion yt music",
+      "description": "al momenot de minimizar la cancion que se esta escuhcando no tienen animacion la feed del yt music, hay que agregarle la animacion",
+      "kind": "bug",
+      "platform": "YT Music",
+      "priority": "low",
+      "status": "resolved",
+      "author": "BenjaminAscencioVillarroel",
+      "assignee": "",
+      "created_at": "2026-12-13 02:11",
+      "resolved_at": "2026-12-14 03:50",
+      "updated_at_ms": 1797231000000
+    },
+    {
+      "id": "T-BE-0RYH5Y",
+      "title": "retroceso",
+      "description": "al retroceder la musica que el primer input sea el inicio de la cancion y si se apreta denuevo antes de los primeros 5 setgundos de la cancion que te devuelva una",
+      "kind": "feature",
+      "platform": "YT Music",
+      "priority": "low",
+      "status": "resolved",
+      "author": "BenjaminAscencioVillarroel",
+      "assignee": "",
+      "created_at": "2026-12-14 02:15",
+      "resolved_at": "2026-12-14 03:50",
+      "updated_at_ms": 1797231000000
     },
     {
       "id": "T-BE-YKVN3G",
