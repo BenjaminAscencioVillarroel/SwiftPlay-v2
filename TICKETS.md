@@ -3,11 +3,14 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 0 · **Resueltos:** 8
+- **Pendientes:** 1 · **Resueltos:** 8
 
 ## 🔴 Tickets Pendientes
 
-*(No hay tickets pendientes en este momento.)*
+### - [ ] #T-BE-15Q2IY · [Web] [Fallo / Arreglar] [Prioridad: Normal] — botones del header no funcionan bien
+- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-14 07:13
+- **Detalle:**
+  aveces los botones les hago clik y no los toma o se demoran en cumplir las funciones
 
 ---
 
@@ -56,6 +59,20 @@
 <!-- SWIFTPLAY_TICKETS_JSON_START
 {
   "items": [
+    {
+      "id": "T-BE-15Q2IY",
+      "title": "botones del header no funcionan bien",
+      "description": "aveces los botones les hago clik y no los toma o se demoran en cumplir las funciones",
+      "kind": "bug",
+      "platform": "Web",
+      "priority": "normal",
+      "status": "pending",
+      "author": "BenjaminAscencioVillarroel",
+      "assignee": "",
+      "created_at": "2026-12-14 07:13",
+      "resolved_at": "",
+      "updated_at_ms": 1797243194331
+    },
     {
       "id": "T-BE-YWMS55",
       "title": "reinicio",
