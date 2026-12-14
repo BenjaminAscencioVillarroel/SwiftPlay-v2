@@ -38,6 +38,18 @@ export function createOverlayManager() {
     for (const k of sigCache.keys()) sigCache.set(k, "");
   }
 
+  function hideOthers(exceptId = "") {
+    for (const [id, adapter] of adapters.entries()) {
+      if (exceptId && id === exceptId) continue;
+      const anyMounted = Boolean(safeCall(`overlay:${id}:isMounted`, () => adapter.isMounted(), false));
+      if (anyMounted && sigCache.get(id) !== "0") {
+        sigCache.set(id, "0");
+        logInfo(`OVERLAY:${id}`, "hide");
+        safeCall(`overlay:${id}:hide`, () => adapter.onHide(false));
+      }
+    }
+  }
+
   function syncAll(forceSync = false) {
     for (const [id, adapter] of adapters.entries()) {
       const shouldShow = Boolean(safeCall(`overlay:${id}:shouldShow`, () => adapter.shouldShow(), false));
@@ -114,5 +126,5 @@ export function createOverlayManager() {
     }
   }
 
-  return { register, invalidate, syncAll, open, syncOne };
+  return { register, invalidate, hideOthers, syncAll, open, syncOne };
 }

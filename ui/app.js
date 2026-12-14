@@ -8,6 +8,8 @@ import { createPipController } from "./decks/pip_controller.js";
 import { createLiveChatController } from "./modules/live/chat_controller.js";
 import { normalizeLiveItem, createLiveFeedsController } from "./modules/live/feeds_controller.js";
 import { createYoutubeFeedController } from "./modules/youtube/video_feed.js";
+import { createDiscordController } from "./modules/discord/controller.js";
+import { createGeminiController } from "./modules/gemini/controller.js";
 
 (function () {
   const SP = window.SP;
@@ -2816,13 +2818,7 @@ import { createYoutubeFeedController } from "./modules/youtube/video_feed.js";
         state.tickets.draft.platform = state.ticketsLastPlat;
       }
     }
-    if (p !== "discord" && state.discordMounted) {
-      syncAllOverlays(false);
-    } else if (p !== "gemini" && state.geminiMounted) {
-      syncAllOverlays(false);
-    } else if (p !== "web" && anyWebMounted()) {
-      syncAllOverlays(false);
-    }
+    overlayManager.hideOthers(p);
 
     let restoredLiveChat = false;
     let restoredMusicLyrics = false;
@@ -2885,12 +2881,10 @@ import { createYoutubeFeedController } from "./modules/youtube/video_feed.js";
     } else if (p === "ytmusic") {
       ensureYtmHome(false);
     } else if (p === "discord") {
-      overlayManager.invalidate("discord");
-      requestAnimationFrame(() => syncDiscordOverlay(!state.discordHibernated, true));
+      requestAnimationFrame(() => syncDiscordOverlay(!state.discordHibernated, false));
     } else if (p === "gemini") {
       state.geminiClosed = false;
-      overlayManager.invalidate("gemini");
-      requestAnimationFrame(() => syncGeminiOverlay(true, true));
+      requestAnimationFrame(() => syncGeminiOverlay(true, false));
     } else if (p === "web") {
       requestAnimationFrame(() => syncWebOverlay(false));
     } else if (p === "tickets") {
@@ -3975,10 +3969,6 @@ import { createYoutubeFeedController } from "./modules/youtube/video_feed.js";
     });
   }
 
-  function getDiscordRect() {
-    return getContentAreaRect();
-  }
-
   const overlayManager = createOverlayManager();
 
   function syncAllOverlays(forceSync = false) {
@@ -4039,61 +4029,16 @@ import { createYoutubeFeedController } from "./modules/youtube/video_feed.js";
     dcUiTrace(`PROMISE_ERR: ${r && r.message ? r.message : String(r || "")}`);
   });
 
-  overlayManager.register("discord", {
-    shouldShow: () =>
-      state.platform === "discord" &&
-      !state.playerOpen &&
-      !state.modal &&
-      !state.userMenuOpen &&
-      !state.fullscreen &&
-      !state.discordHibernated,
-    isMounted: () => Boolean(state.discordMounted),
-    isLoading: () => Boolean(state.discordLoading),
-    getRect: () => getContentAreaRect(),
-    onOpen: (rect) => {
-      ensureDiscordEventListeners();
-      state.discordLoading = true;
-      state.discordError = "";
-      renderTopBar();
-      if (state.platform === "discord") renderContent(false);
-      tauriInvoke("discord_open", { ...rect, visible: true })
-        .then(() => {
-          state.discordLoading = false;
-          state.discordMounted = true;
-          overlayManager.invalidate("discord");
-          renderTopBar();
-          requestAnimationFrame(() => overlayManager.syncAll(true));
-        })
-        .catch((err) => {
-          state.discordLoading = false;
-          state.discordMounted = false;
-          overlayManager.invalidate("discord");
-          state.discordError = String(err || "No se pudo abrir Discord");
-          if (state.platform === "discord") renderAll(false);
-        });
-    },
-    onShow: (rect) => {
-      ensureDiscordEventListeners();
-      tauriInvoke("discord_set_bounds", { ...rect, visible: true })
-        .then((ok) => {
-          if (ok === false) {
-            state.discordMounted = false;
-            state.discordLoading = false;
-            overlayManager.invalidate("discord");
-            overlayManager.open("discord");
-          }
-        })
-        .catch(() => overlayManager.invalidate("discord"));
-    },
-    onHide: () => {
-      tauriInvoke("discord_set_bounds", { x: 0, y: 0, width: 100, height: 100, visible: false })
-        .catch(() => overlayManager.invalidate("discord"));
-    },
+  const discordCtrl = createDiscordController({
+    state,
+    overlayManager,
+    ensureDiscordEventListeners,
+    isServiceEnabled,
+    renderTopBar,
+    renderContent,
+    renderAll,
   });
-
-  function syncDiscordOverlay(openIfNeeded = false, forceSync = false) {
-    overlayManager.syncOne("discord", { openIfNeeded, forceSync });
-  }
+  const { syncDiscordOverlay, autoConnectDiscordBackground } = discordCtrl;
 
   const webCtrl = createWebController({
     state,
@@ -4115,98 +4060,14 @@ import { createYoutubeFeedController } from "./modules/youtube/video_feed.js";
     syncWebOverlay,
   } = webCtrl;
 
-  let geminiOpenedListenerBound = false;
-
-  function ensureGeminiOpenedListener() {
-    if (geminiOpenedListenerBound) return;
-    const evApi = window.__TAURI__ && window.__TAURI__.event;
-    if (!evApi || !evApi.listen) return;
-    geminiOpenedListenerBound = true;
-    evApi.listen("gemini-opened", (ev) => {
-      const p = ev && ev.payload;
-      state.geminiLoading = false;
-      if (p && p.ok) {
-        state.geminiMounted = true;
-        state.geminiError = "";
-        overlayManager.invalidate("gemini");
-        renderTopBar();
-        requestAnimationFrame(() => overlayManager.syncAll(true));
-      } else {
-        state.geminiMounted = false;
-        overlayManager.invalidate("gemini");
-        state.geminiError = String((p && p.error) || "No se pudo abrir Gemini");
-        if (state.platform === "gemini") renderAll(false);
-      }
-    });
-  }
-
-  overlayManager.register("gemini", {
-    shouldShow: () =>
-      state.platform === "gemini" &&
-      !state.playerOpen &&
-      !state.modal &&
-      !state.userMenuOpen &&
-      !state.fullscreen &&
-      !state.geminiClosed,
-    isMounted: () => Boolean(state.geminiMounted),
-    isLoading: () => Boolean(state.geminiLoading),
-    getRect: () => getContentAreaRect(),
-    onOpen: (rect) => {
-      ensureGeminiOpenedListener();
-      state.geminiLoading = true;
-      state.geminiError = "";
-      renderTopBar();
-      if (state.platform === "gemini") renderContent(false);
-      tauriInvoke("gemini_open", { ...rect, visible: true }).catch((err) => {
-        state.geminiLoading = false;
-        state.geminiMounted = false;
-        overlayManager.invalidate("gemini");
-        state.geminiError = String(err || "No se pudo abrir Gemini");
-        if (state.platform === "gemini") renderAll(false);
-      });
-    },
-    onShow: (rect) => {
-      ensureGeminiOpenedListener();
-      tauriInvoke("gemini_set_bounds", { ...rect, visible: true })
-        .catch(() => overlayManager.invalidate("gemini"));
-    },
-    onHide: () => {
-      tauriInvoke("gemini_set_bounds", { x: 0, y: 0, width: 100, height: 100, visible: false })
-        .catch(() => overlayManager.invalidate("gemini"));
-    },
+  const geminiCtrl = createGeminiController({
+    state,
+    overlayManager,
+    renderTopBar,
+    renderContent,
+    renderAll,
   });
-
-  function syncGeminiOverlay(openIfNeeded = false, forceSync = false) {
-    overlayManager.syncOne("gemini", { openIfNeeded, forceSync });
-  }
-
-  function autoConnectDiscordBackground() {
-    if (!isServiceEnabled("discord") || !state.discordAutoConnect || state.discordMounted || state.discordLoading || state.discordHibernated) {
-      return;
-    }
-    ensureDiscordEventListeners();
-    const shouldShowNow =
-      state.platform === "discord" &&
-      !state.playerOpen &&
-      !state.modal &&
-      !state.userMenuOpen &&
-      !state.fullscreen;
-    const rect = shouldShowNow ? getDiscordRect() : { x: 0, y: 0, width: 800, height: 600 };
-    state.discordLoading = true;
-    state.discordError = "";
-    if (state.platform === "discord") renderTopBar();
-    tauriInvoke("discord_open", { ...rect, visible: shouldShowNow })
-      .then(() => {
-        state.discordLoading = false;
-        state.discordMounted = true;
-        overlayManager.invalidate("discord");
-        renderTopBar();
-        requestAnimationFrame(() => syncAllOverlays(true));
-      })
-      .catch(() => {
-        state.discordLoading = false;
-      });
-  }
+  const { syncGeminiOverlay } = geminiCtrl;
 
   function renderBottomBar() {
     const bar = document.getElementById("bar-slim");
@@ -5439,79 +5300,10 @@ import { createYoutubeFeedController } from "./modules/youtube/video_feed.js";
     const actionEl = e.target.closest("[data-action]");
     if (actionEl) {
       const act = actionEl.dataset.action;
-      if (act === "discord-open") {
-        state.discordHibernated = false;
-        state.discordError = "";
-        overlayManager.invalidate("discord");
-        if (!state.discordMounted) {
-          syncDiscordOverlay(true);
-        } else {
-          renderAll(false);
-          requestAnimationFrame(() => syncDiscordOverlay(false, true));
-        }
+      if (discordCtrl.handleDiscordAction(act)) {
         return;
       }
-      if (act === "discord-hibernate") {
-        tauriInvoke("discord_hibernate").catch(() => {});
-        state.discordLoading = false;
-        state.discordMounted = false;
-        state.discordHibernated = true;
-        state.discordError = "";
-        overlayManager.invalidate("discord");
-        state.discordUnreadCount = 0;
-        state.discordHasUnread = false;
-        state.alerts.delete("discord");
-        renderAll(false);
-        return;
-      }
-      if (act === "discord-reload") {
-        if (!state.discordMounted) {
-          state.discordHibernated = false;
-          state.discordError = "";
-          overlayManager.invalidate("discord");
-          syncDiscordOverlay(true);
-        } else {
-          tauriInvoke("discord_reload")
-            .then((ok) => {
-              if (ok === false) {
-                state.discordMounted = false;
-                state.discordHibernated = false;
-                overlayManager.invalidate("discord");
-                syncDiscordOverlay(true);
-              }
-            })
-            .catch(() => {});
-        }
-        return;
-      }
-      if (act === "gemini-open") {
-        state.geminiClosed = false;
-        state.geminiError = "";
-        if (!state.geminiMounted) {
-          syncGeminiOverlay(true);
-        } else {
-          renderAll(false);
-          requestAnimationFrame(() => syncGeminiOverlay(false));
-        }
-        return;
-      }
-      if (act === "gemini-hibernate") {
-        tauriInvoke("gemini_hibernate").catch(() => {});
-        state.geminiLoading = false;
-        state.geminiMounted = false;
-        state.geminiClosed = true;
-        state.geminiError = "";
-        renderAll(false);
-        return;
-      }
-      if (act === "gemini-reload") {
-        if (!state.geminiMounted) {
-          state.geminiClosed = false;
-          state.geminiError = "";
-          syncGeminiOverlay(true);
-        } else {
-          tauriInvoke("gemini_reload").catch(() => {});
-        }
+      if (geminiCtrl.handleGeminiAction(act)) {
         return;
       }
       if (webCtrl.handleWebAction(act, actionEl, e)) {

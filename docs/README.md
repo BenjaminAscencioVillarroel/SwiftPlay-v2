@@ -20,7 +20,7 @@ Guía técnica por módulo para que cualquier desarrollador o asistente de IA ub
 * `main.js` — Carga `core/data.js`, `core/views_registry.js`, inicializa `window.__SP_CORE__` y arranca `app.js`.
 * `core/` — `data.js` (temas y plataformas), `events.js` (EventBus), `tauri.js` (`tauriInvoke`/`tauriListen`/`uiTrace`), `logger.js`, `module_boundary.js` (`safeCall`/`safeRender`), `overlay_manager.js` (árbitro único para Discord/Gemini/Web), `view_helpers.js`, `views_registry.js`.
 * `decks/` — `player_view.js` (vista del reproductor expandido) y `pip_controller.js` (Mini-PiP arrastrable/redimensionable).
-* `modules/` — Vistas y controladores por módulo (`youtube/{video_view,video_feed,music_view}.js`, `live/{feeds_controller,chat_controller}.js`, `web/{view,controller}.js`, `discord/`, `gemini/`, `watchparty/`, `tickets/`).
+* `modules/` — Vistas y controladores por módulo (`youtube/{video_view,video_feed,music_view}.js`, `live/{feeds_controller,chat_controller}.js`, `web/{view,controller}.js`, `discord/{view,controller}.js`, `gemini/{view,controller}.js`, `watchparty/`, `tickets/`).
 
 ---
 
@@ -28,6 +28,7 @@ Guía técnica por módulo para que cualquier desarrollador o asistente de IA ub
 1. **Un solo árbitro de WebViews hijos:** en UI manda [`ui/core/overlay_manager.js`](../ui/core/overlay_manager.js); en Rust manda [`src-tauri/src/core/webview_host.rs`](../src-tauri/src/core/webview_host.rs). `discord`, `gemini` y `web` no deben importarse entre sí.
 2. **Contención de errores:** usa `safeRender` / `safeCall` de [`ui/core/module_boundary.js`](../ui/core/module_boundary.js) para que un fallo visual en una pestaña no tumbe los reproductores de audio/video.
 3. **Comandos Tauri estables:** conservar los nombres de `#[tauri::command]` registrados en `src-tauri/src/lib.rs`.
+4. **Ventana principal con WebViews hijos:** en Tauri 2, cuando existen WebViews hijos montados (`discord`/`gemini`/`web`), usar `app.get_window("main")` (como en `win_start_dragging`/`win_toggle_maximize`/`win_minimize`) en lugar de `app.get_webview_window("main")`.
 
 ---
 
@@ -60,4 +61,5 @@ Guía técnica por módulo para que cualquier desarrollador o asistente de IA ub
 * [YT Music & AudioDeck](youtube-music.md)
 * [Navegador Web (3 pestañas)](web.md)
 * [YouTube Video, Twitch, Kick, Live Chat & Mini-PiP](youtube-video-live.md)
-* *(Se irán agregando los módulos restantes conforme avance la reconstrucción: Discord, Gemini, WatchParty, Tickets y Ajustes).*
+* [Discord, Gemini & OverlayManager](discord-gemini.md)
+* *(Se irán agregando los módulos restantes conforme avance la reconstrucción: WatchParty, Tickets y Ajustes).*
