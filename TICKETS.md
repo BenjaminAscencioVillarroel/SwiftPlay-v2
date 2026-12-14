@@ -3,9 +3,14 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 2 · **Resueltos:** 5
+- **Pendientes:** 3 · **Resueltos:** 5
 
 ## 🔴 Tickets Pendientes
+
+### - [ ] #T-BE-0RYH5Y · [YT Music] [Mejora / Agregar] [Prioridad: Baja] — retroceso
+- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-14 02:15
+- **Detalle:**
+  al retroceder la musica que el primer input sea el inicio de la cancion y si se apreta denuevo antes de los primeros 5 setgundos de la cancion que te devuelva una
 
 ### - [ ] #T-BE-YX3QR0 · [YT Music] [Fallo / Arreglar] [Prioridad: Baja] — Animacion yt music
 - **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-13 02:11
@@ -49,6 +54,19 @@
 <!-- SWIFTPLAY_TICKETS_JSON_START
 {
   "items": [
+    {
+      "id": "T-BE-0RYH5Y",
+      "title": "retroceso",
+      "description": "al retroceder la musica que el primer input sea el inicio de la cancion y si se apreta denuevo antes de los primeros 5 setgundos de la cancion que te devuelva una",
+      "kind": "feature",
+      "platform": "YT Music",
+      "priority": "low",
+      "status": "pending",
+      "author": "BenjaminAscencioVillarroel",
+      "created_at": "2026-12-14 02:15",
+      "resolved_at": "",
+      "updated_at_ms": 1797225353234
+    },
     {
       "id": "T-BE-YX3QR0",
       "title": "Animacion yt music",
