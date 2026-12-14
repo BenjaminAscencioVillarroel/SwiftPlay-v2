@@ -8,7 +8,7 @@
 ## 🔴 Tickets Pendientes
 
 ### - [ ] #T-BE-15Q2IY · [Web] [Fallo / Arreglar] [Prioridad: Normal] — botones del header no funcionan bien
-- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-14 07:13
+- **Autor:** BenjaminAscencioVillarroel · **Responsable:** BenjaminAscencioVillarroel · **Creado:** 2026-12-14 07:13
 - **Detalle:**
   aveces los botones les hago clik y no los toma o se demoran en cumplir las funciones
 
@@ -68,10 +68,10 @@
       "priority": "normal",
       "status": "pending",
       "author": "BenjaminAscencioVillarroel",
-      "assignee": "",
+      "assignee": "BenjaminAscencioVillarroel",
       "created_at": "2026-12-14 07:13",
       "resolved_at": "",
-      "updated_at_ms": 1797243194331
+      "updated_at_ms": 1797243211679
     },
     {
       "id": "T-BE-YWMS55",
