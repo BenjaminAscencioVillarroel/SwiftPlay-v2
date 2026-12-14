@@ -87,6 +87,7 @@
     liveStream: null,
     liveChatOpen: false,
     liveChatStatus: "Solo lectura",
+    chatSyncEnabled: false,
     liveFeeds: {
       twitch: { key: "", loading: false, error: "", items: [], streams: [], channels: [], categories: [], reqSeq: 0 },
       kick: { key: "", loading: false, error: "", items: [], streams: [], channels: [], categories: [], reqSeq: 0 },
@@ -2415,10 +2416,14 @@
         enableWorker: true,
         lowLatencyMode: false,
         startPosition: startPos,
-        maxBufferLength: isLiveMode ? 14 : 12,
-        maxMaxBufferLength: isLiveMode ? 24 : 20,
+        maxBufferLength: isLiveMode ? 10 : 12,
+        maxMaxBufferLength: isLiveMode ? 18 : 20,
         backBufferLength: isLiveMode ? 45 : 8,
-        liveSyncDurationCount: 3,
+        liveSyncDurationCount: isLiveMode ? 2 : 3,
+        ...(isLiveMode ? {
+          liveMaxLatencyDurationCount: 5,
+          maxLiveSyncPlaybackRate: 1.05,
+        } : {}),
       };
       const hls = new window.Hls(hlsCfg);
       hlsInstance = hls;
@@ -2523,36 +2528,98 @@
     });
 
     evApi.listen("live-chat-msg", (ev) => {
-      const m = ev && ev.payload;
-      if (!m) return;
-      if (state.activeChatKey) {
-        if (state.cachedChatLog.key !== state.activeChatKey) {
-          state.cachedChatLog = { key: state.activeChatKey, seenIds: new Set(), messages: [] };
-        }
-        const msgId = String(m.id || "");
-        if (msgId && state.cachedChatLog.seenIds.has(msgId)) return;
-        if (msgId) state.cachedChatLog.seenIds.add(msgId);
-        state.cachedChatLog.messages.push(m);
-        while (state.cachedChatLog.messages.length > 80) {
-          const evicted = state.cachedChatLog.messages.shift();
-          if (evicted && evicted.id) state.cachedChatLog.seenIds.delete(String(evicted.id));
-        }
-      }
-      if (!state.liveChatOpen) return;
-      const list = document.getElementById("live-chat-messages");
-      if (!list) return;
-      const wasAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
-      list.appendChild(buildLiveChatRowDom(m));
-      while (list.children.length > 120) {
-        list.firstElementChild.remove();
-      }
-      if (wasAtBottom) {
-        list.scrollTop = list.scrollHeight;
-      }
+      deliverLiveChatMsg(ev && ev.payload);
     });
   }
 
+  const chatSyncPending = [];
+  let chatSyncFlushTimer = null;
+
+  function flushChatSyncQueue(immediate = false) {
+    if (chatSyncFlushTimer) {
+      clearTimeout(chatSyncFlushTimer);
+      chatSyncFlushTimer = null;
+    }
+    const now = Date.now();
+    const list = document.getElementById("live-chat-messages");
+    const wasAtBottom = list ? (list.scrollHeight - list.scrollTop - list.clientHeight < 60) : false;
+    let appended = false;
+    while (chatSyncPending.length > 0 && (immediate || chatSyncPending[0].showAt <= now)) {
+      const entry = chatSyncPending.shift();
+      const m = entry && entry.msg;
+      if (!m) continue;
+      if (state.liveChatOpen && list) {
+        list.appendChild(buildLiveChatRowDom(m));
+        appended = true;
+      }
+    }
+    if (appended && list) {
+      while (list.children.length > 120) {
+        list.firstElementChild.remove();
+      }
+      if (wasAtBottom) list.scrollTop = list.scrollHeight;
+    }
+    if (chatSyncPending.length > 0) {
+      const waitMs = Math.max(80, Math.min(1000, chatSyncPending[0].showAt - Date.now()));
+      chatSyncFlushTimer = setTimeout(() => flushChatSyncQueue(false), waitMs);
+    }
+  }
+
+  function clearChatSyncQueue() {
+    if (chatSyncFlushTimer) {
+      clearTimeout(chatSyncFlushTimer);
+      chatSyncFlushTimer = null;
+    }
+    chatSyncPending.length = 0;
+  }
+
+  function getLiveChatSyncDelayMs() {
+    if (!state.chatSyncEnabled) return 0;
+    if (hlsInstance && Number.isFinite(hlsInstance.latency) && hlsInstance.latency > 0.5) {
+      return Math.max(0, Math.min(15000, Math.round(hlsInstance.latency * 1000)));
+    }
+    return 0;
+  }
+
+  function deliverLiveChatMsg(m) {
+    if (!m) return;
+    if (state.activeChatKey) {
+      if (state.cachedChatLog.key !== state.activeChatKey) {
+        state.cachedChatLog = { key: state.activeChatKey, seenIds: new Set(), messages: [] };
+      }
+      const msgId = String(m.id || "");
+      if (msgId && state.cachedChatLog.seenIds.has(msgId)) return;
+      if (msgId) state.cachedChatLog.seenIds.add(msgId);
+      state.cachedChatLog.messages.push(m);
+      while (state.cachedChatLog.messages.length > 80) {
+        const evicted = state.cachedChatLog.messages.shift();
+        if (evicted && evicted.id) state.cachedChatLog.seenIds.delete(String(evicted.id));
+      }
+    }
+    if (!state.liveChatOpen) return;
+    const delayMs = getLiveChatSyncDelayMs();
+    if (delayMs > 400) {
+      chatSyncPending.push({ showAt: Date.now() + delayMs, msg: m });
+      while (chatSyncPending.length > 120) chatSyncPending.shift();
+      if (!chatSyncFlushTimer) {
+        chatSyncFlushTimer = setTimeout(() => flushChatSyncQueue(false), Math.min(delayMs, 500));
+      }
+      return;
+    }
+    const list = document.getElementById("live-chat-messages");
+    if (!list) return;
+    const wasAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+    list.appendChild(buildLiveChatRowDom(m));
+    while (list.children.length > 120) {
+      list.firstElementChild.remove();
+    }
+    if (wasAtBottom) {
+      list.scrollTop = list.scrollHeight;
+    }
+  }
+
   function closeActiveLiveChat() {
+    clearChatSyncQueue();
     state.activeChatKey = "";
     if (state.liveChatOpen) {
       state.liveChatOpen = false;
@@ -6741,6 +6808,18 @@
         state.lastClosedVideo = null;
         renderBottomBar();
         updatePipPeekVisibility();
+        return;
+      }
+      if (act === "toggle-chat-sync") {
+        state.chatSyncEnabled = !state.chatSyncEnabled;
+        if (!state.chatSyncEnabled) flushChatSyncQueue(true);
+        const btn = document.querySelector('[data-action="toggle-chat-sync"]');
+        if (btn) btn.classList.toggle("active", Boolean(state.chatSyncEnabled));
+        showWpToast(
+          state.chatSyncEnabled
+            ? "Chat sincronizado con el retraso del video."
+            : "Chat en tiempo real (sin delay)."
+        );
         return;
       }
       if (act === "toggle-live-chat") {

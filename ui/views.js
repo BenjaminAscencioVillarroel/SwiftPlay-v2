@@ -1205,7 +1205,10 @@
                    <div>Chat de ${esc(v.author)}</div>
                    <div class="live-chat-status" id="live-chat-status">${esc(state.liveChatStatus || "Solo lectura")}</div>
                  </div>
-                 <button class="subtab-pill" data-action="toggle-live-chat" style="height:26px;padding:0 9px" title="Cerrar chat [C]">✕</button>
+                 <div style="display:flex;align-items:center;gap:5px;flex-shrink:0">
+                   <button class="subtab-pill ${state.chatSyncEnabled ? "active" : ""}" data-action="toggle-chat-sync" style="height:26px;padding:0 9px;font-size:11px" title="Sincronizar chat con el retraso del video (evita spoilers)">Sync</button>
+                   <button class="subtab-pill" data-action="toggle-live-chat" style="height:26px;padding:0 9px" title="Cerrar chat [C]">✕</button>
+                 </div>
                </div>
                <div class="live-chat-messages" id="live-chat-messages"></div>
                <div class="live-chat-foot">Chat en modo lectura (sin cuenta) · [C]</div>
