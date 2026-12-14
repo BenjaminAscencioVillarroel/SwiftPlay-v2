@@ -1,3 +1,5 @@
+import "./core/data.js";
+import "./core/views_registry.js";
 import { tauriInvoke, tauriListen, uiTrace } from "./core/tauri.js";
 import { bus, createEventBus } from "./core/events.js";
 import { safeCall, safeRender } from "./core/module_boundary.js";
