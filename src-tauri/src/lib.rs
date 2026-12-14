@@ -771,6 +771,46 @@ fn ping_v2() -> &'static str {
 }
 
 #[tauri::command]
+fn win_start_dragging(app: AppHandle) -> Result<(), String> {
+    let win = app
+        .get_window("main")
+        .ok_or_else(|| "Ventana main no encontrada".to_string())?;
+    win.start_dragging().map_err(|e| {
+        append_app_log("WIN", &format!("start_dragging err={e}"));
+        e.to_string()
+    })
+}
+
+#[tauri::command]
+fn win_toggle_maximize(app: AppHandle) -> Result<bool, String> {
+    let win = app
+        .get_window("main")
+        .ok_or_else(|| "Ventana main no encontrada".to_string())?;
+    let was_max = win.is_maximized().unwrap_or(false);
+    let res = if was_max {
+        win.unmaximize()
+    } else {
+        win.maximize()
+    };
+    res.map_err(|e| {
+        append_app_log("WIN", &format!("toggle_maximize err={e}"));
+        e.to_string()
+    })?;
+    Ok(!was_max)
+}
+
+#[tauri::command]
+fn win_minimize(app: AppHandle) -> Result<(), String> {
+    let win = app
+        .get_window("main")
+        .ok_or_else(|| "Ventana main no encontrada".to_string())?;
+    win.minimize().map_err(|e| {
+        append_app_log("WIN", &format!("minimize err={e}"));
+        e.to_string()
+    })
+}
+
+#[tauri::command]
 fn get_app_metrics() -> core::sys_metrics::AppMetricsSnapshot {
     core::sys_metrics::collect_metrics()
 }
@@ -1611,6 +1651,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             ping_v2,
+            win_start_dragging,
+            win_toggle_maximize,
+            win_minimize,
             sync_brand_icons,
             send_native_notification,
             quit_app,

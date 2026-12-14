@@ -19,8 +19,8 @@ Guía técnica por módulo para que cualquier desarrollador o asistente de IA ub
 * `index.html` — Contenedor HTML base, splash de arranque, mini-PiP, `<audio>` decks y entrada `main.js`.
 * `main.js` — Carga `core/data.js`, `core/views_registry.js`, inicializa `window.__SP_CORE__` y arranca `app.js`.
 * `core/` — `data.js` (temas y plataformas), `events.js` (EventBus), `tauri.js` (`tauriInvoke`/`tauriListen`/`uiTrace`), `logger.js`, `module_boundary.js` (`safeCall`/`safeRender`), `overlay_manager.js` (árbitro único para Discord/Gemini/Web), `view_helpers.js`, `views_registry.js`.
-* `decks/` — `player_view.js` (vista del reproductor expandido).
-* `modules/` — Vistas y controladores por módulo (`youtube/`, `web/`, `discord/`, `gemini/`, `watchparty/`, `tickets/`).
+* `decks/` — `player_view.js` (vista del reproductor expandido) y `pip_controller.js` (Mini-PiP arrastrable/redimensionable).
+* `modules/` — Vistas y controladores por módulo (`youtube/{video_view,video_feed,music_view}.js`, `live/{feeds_controller,chat_controller}.js`, `web/{view,controller}.js`, `discord/`, `gemini/`, `watchparty/`, `tickets/`).
 
 ---
 
@@ -59,4 +59,5 @@ Guía técnica por módulo para que cualquier desarrollador o asistente de IA ub
 ## Guías por módulo
 * [YT Music & AudioDeck](youtube-music.md)
 * [Navegador Web (3 pestañas)](web.md)
-* *(Se irán agregando los módulos restantes conforme avance la reconstrucción: YouTube Video, Twitch, Kick, Discord, Gemini, WatchParty, Tickets y Ajustes).*
+* [YouTube Video, Twitch, Kick, Live Chat & Mini-PiP](youtube-video-live.md)
+* *(Se irán agregando los módulos restantes conforme avance la reconstrucción: Discord, Gemini, WatchParty, Tickets y Ajustes).*

@@ -4,6 +4,10 @@ import { safeCall, safeRender } from "./core/module_boundary.js";
 import { createOverlayManager, getContentAreaRect } from "./core/overlay_manager.js";
 import { logInfo, logWarn, logError } from "./core/logger.js";
 import { createWebTab, createWebController } from "./modules/web/controller.js";
+import { createPipController } from "./decks/pip_controller.js";
+import { createLiveChatController } from "./modules/live/chat_controller.js";
+import { normalizeLiveItem, createLiveFeedsController } from "./modules/live/feeds_controller.js";
+import { createYoutubeFeedController } from "./modules/youtube/video_feed.js";
 
 (function () {
   const SP = window.SP;
@@ -220,7 +224,6 @@ import { createWebTab, createWebController } from "./modules/web/controller.js";
   let musicAudioReqSeq = 0;
   let musicEventsBound = false;
   let lastMusicSeekPctSave = 0;
-  let chatListenersReady = false;
   let discordListenersReady = false;
   let globalHkListenersReady = false;
   let liveStreamReqSeq = 0;
@@ -1791,223 +1794,35 @@ import { createWebTab, createWebController } from "./modules/web/controller.js";
     }
   }
 
-  async function ensureYoutubeHome(force = false, clearPrevious = false) {
-    const yf = state.ytFeed;
-    if (!force && (yf.loading || yf.items.length > 0)) return;
-    const seq = ++yf.reqSeq;
-    const excludeIds = clearPrevious ? (yf.items || []).map((x) => x.id).filter(Boolean) : [];
-    if (clearPrevious) {
-      yf.items = [];
-      yf.continuation = null;
-      state.pages.youtube = 0;
-    }
-    yf.loading = true;
-    yf.error = "";
-    if (state.platform === "youtube" && !state.playerOpen && state.subtab === "Inicio" && !state.searchQuery.trim() && !state.channelView) {
-      renderContent(false);
-    }
-    try {
-      const res = await tauriInvoke("yt_get_home_feed", {
-        continuation: null,
-        excludeIds: excludeIds.length ? excludeIds : null,
-        minItems: 28,
-      });
-      if (seq !== yf.reqSeq) return;
-      yf.items = Array.isArray(res && res.items) ? res.items.map(normalizeYtItem) : [];
-      yf.continuation = (res && res.continuation) || null;
-      yf.loading = false;
-      yf.error = "";
-      if (state.platform === "youtube" && !state.playerOpen) renderContent(true);
-    } catch (err) {
-      if (seq !== yf.reqSeq) return;
-      yf.loading = false;
-      yf.error = String(err || "Error cargando YouTube");
-      if (state.platform === "youtube" && !state.playerOpen) renderContent(false);
-    }
-  }
+  const ytFeedCtrl = createYoutubeFeedController({
+    state,
+    normalizeYtItem,
+    renderContent,
+  });
+  const {
+    ensureYoutubeHome,
+    loadMoreYoutubeHome,
+    searchYoutube,
+  } = ytFeedCtrl;
 
-  async function loadMoreYoutubeHome(targetPage = null) {
-    const yf = state.ytFeed;
-    if (!yf.continuation || yf.loadingMore) return;
-    yf.loadingMore = true;
-    renderContent(false);
-    try {
-      const existingIds = yf.items.map((x) => x.id).filter(Boolean);
-      const res = await tauriInvoke("yt_get_home_feed", {
-        continuation: yf.continuation,
-        excludeIds: existingIds,
-        minItems: 24,
-      });
-      const seen = new Set(existingIds);
-      const added = Array.isArray(res && res.items) ? res.items.map(normalizeYtItem).filter((x) => !seen.has(x.id)) : [];
-      yf.items = [...yf.items, ...added];
-      yf.continuation = (res && res.continuation) || null;
-      yf.loadingMore = false;
-      if (typeof targetPage === "number") {
-        state.pages.youtube = targetPage;
-        const area = document.getElementById("content-area");
-        if (area) area.scrollTop = 0;
-      } else if (added.length > 0) {
-        state.pages.youtube = Math.max(0, Math.floor(yf.items.length / 24) - 1);
-      }
-      renderContent(true);
-    } catch (_) {
-      yf.loadingMore = false;
-      renderContent(false);
-    }
-  }
-
-  async function searchYoutube(query) {
-    const q = String(query || "").trim();
-    if (!q) return;
-    const sr = state.ytSearch;
-    const seq = ++sr.reqSeq;
-    sr.query = q;
-    sr.loading = true;
-    sr.error = "";
-    if (state.platform === "youtube" && !state.playerOpen) renderContent(false);
-    try {
-      const res = await tauriInvoke("yt_search", { query: q });
-      if (seq !== sr.reqSeq) return;
-      sr.videos = Array.isArray(res && res.videos) ? res.videos.map(normalizeYtItem) : [];
-      sr.channels = Array.isArray(res && res.channels) ? res.channels : [];
-      sr.loading = false;
-      sr.error = "";
-      if (state.platform === "youtube" && !state.playerOpen && state.searchQuery.trim() === q) renderContent(true);
-    } catch (err) {
-      if (seq !== sr.reqSeq) return;
-      sr.loading = false;
-      sr.error = String(err || "No se pudo buscar en YouTube");
-      if (state.platform === "youtube" && !state.playerOpen) renderContent(false);
-    }
-  }
-
-  function normalizeLiveItem(raw) {
-    const login = String(raw.login || raw.id || "").toLowerCase();
-    return {
-      id: login,
-      login,
-      kind: raw.platform,
-      title: raw.title || `${raw.author || login} en directo`,
-      author: raw.author || login,
-      meta: raw.game || (raw.is_live ? "En directo" : "Desconectado"),
-      gameSlug: String(raw.game_slug || raw.gameSlug || "").trim(),
-      viewers: raw.viewers || 0,
-      live: Boolean(raw.is_live),
-      thumbUrl: raw.thumb_url || "",
-      avatarUrl: raw.avatar_url || "",
-      chatroomId: raw.chatroom_id || null,
-      startedAtUnix: Number(raw.started_at_unix || raw.startedAtUnix || 0),
-      bg: raw.platform === "twitch" ? "#241740" : "#0F2416",
-    };
-  }
-
-  function pipWidthLimits() {
-    const maxW = Math.max(360, Math.min(1080, Math.round(window.innerWidth * 0.84)));
-    return { min: 240, max: maxW };
-  }
-
-  function clampPipWidth(val) {
-    const { min, max } = pipWidthLimits();
-    return Math.max(min, Math.min(max, Math.round(Number(val) || 296)));
-  }
-
-  function pipCornerCoords(corner) {
-    const pip = document.getElementById("sp-mini-pip");
-    const w = clampPipWidth(state.pipWidth || (pip && pip.offsetWidth) || 296);
-    const h = Math.round((w * 9) / 16);
-    const rail = document.getElementById("rail");
-    const topBar = document.getElementById("top-bar");
-    const bottomBar = document.getElementById("bar-slim");
-    const leftPad = (rail ? rail.offsetWidth : 60) + 14;
-    const rightMax = window.innerWidth - w - 14;
-    const topPad = (topBar && !topBar.classList.contains("hidden") ? topBar.offsetHeight : 0) + 14;
-    const bottomMax = window.innerHeight - h - (bottomBar && !bottomBar.classList.contains("hidden") ? bottomBar.offsetHeight : 0) - 14;
-    const map = {
-      tl: { left: leftPad, top: topPad },
-      tr: { left: Math.max(leftPad, rightMax), top: topPad },
-      bl: { left: leftPad, top: Math.max(topPad, bottomMax) },
-      br: { left: Math.max(leftPad, rightMax), top: Math.max(topPad, bottomMax) },
-    };
-    return map[corner] || map.br;
-  }
-
-  function applyPipSizeClasses(pip, w) {
-    if (!pip) return;
-    pip.classList.toggle("compact", w < 290);
-    pip.classList.toggle("large", w >= 460);
-    pip.classList.toggle("xlarge", w >= 720);
-  }
-
-  function positionMiniPipCorner(animate = false) {
-    const pip = document.getElementById("sp-mini-pip");
-    if (!pip) return;
-    if (!animate) pip.classList.add("no-anim");
-    const w = clampPipWidth(state.pipWidth || 296);
-    const h = Math.round((w * 9) / 16);
-    pip.style.width = `${w}px`;
-    pip.style.height = `${h}px`;
-    applyPipSizeClasses(pip, w);
-    const pt = pipCornerCoords(state.pipCorner || "br");
-    pip.style.left = `${pt.left}px`;
-    pip.style.top = `${pt.top}px`;
-    pip.dataset.corner = state.pipCorner || "br";
-    if (!animate) {
-      void pip.offsetWidth;
-      pip.classList.remove("no-anim");
-    }
-  }
-
-  function updatePipPeekVisibility() {
-    const peek = document.getElementById("sp-pip-peek");
-    const bar = document.getElementById("bar-slim");
-    if (!peek) return;
-    const barVisible = bar && !bar.classList.contains("hidden");
-    const inVideoPlayer = state.playerOpen && state.playerKind !== "music";
-    const show = Boolean(state.lastClosedVideo && !state.playingVideo && !inVideoPlayer && !state.fullscreen && !barVisible);
-    peek.classList.toggle("hidden", !show);
-    const lbl = document.getElementById("pip-peek-label");
-    if (lbl && state.lastClosedVideo) {
-      lbl.textContent = state.lastClosedVideo.author || state.lastClosedVideo.login || state.lastClosedVideo.title || "Reabrir";
-    }
-  }
-
-  function updateMiniPipVisibility() {
-    const pip = document.getElementById("sp-mini-pip");
-    const pipStage = document.getElementById("sp-mini-pip-stage");
-    const vid = pipStage && pipStage.querySelector("#sp-live-video");
-    if (!pip) return;
-    const inVideoPlayer = state.playerOpen && state.playerKind !== "music";
-    const show = Boolean(!inVideoPlayer && !state.fullscreen && vid && state.playingVideo);
-    pip.classList.toggle("hidden", !show);
-    if (!show) {
-      pip.classList.remove("pip-controls-visible");
-      const volWrap = document.getElementById("pip-vol-wrap");
-      if (volWrap) volWrap.classList.remove("open");
-    }
-    if (state.playingVideo) {
-      pip.classList.remove("twitch", "kick", "video", "youtube");
-      pip.classList.add(state.playingVideo.kind || "video");
-      const titleEl = document.getElementById("mini-pip-title");
-      if (titleEl) {
-        titleEl.textContent = state.playingVideo.author || state.playingVideo.login || "Directo";
-      }
-      const dotEl = document.getElementById("mini-pip-dot");
-      if (dotEl) {
-        dotEl.className = `mini-pip-dot ${state.playingVideo.kind || ""}`;
-      }
-      const liveDot = document.getElementById("pip-live-dot");
-      if (liveDot) {
-        liveDot.className = `mini-pip-dot live-pulse ${state.playingVideo.kind || ""}`;
-      }
-    }
-    if (show) {
-      positionMiniPipCorner(false);
-      syncVideoElementState();
-      updateYtTimeDom();
-    }
-    updatePipPeekVisibility();
-  }
+  const pipCtrl = createPipController({
+    state,
+    syncVideoElementState,
+    updateYtTimeDom,
+    saveYtPlaybackProgress,
+    scheduleSaveState,
+    toggleTheater,
+  });
+  const {
+    pipWidthLimits,
+    clampPipWidth,
+    pipCornerCoords,
+    applyPipSizeClasses,
+    positionMiniPipCorner,
+    updatePipPeekVisibility,
+    updateMiniPipVisibility,
+    initMiniPipDrag,
+  } = pipCtrl;
 
   function destroyLiveVideo(stopBackend = true) {
     if (hlsInstance) {
@@ -2175,6 +1990,7 @@ import { createWebTab, createWebController } from "./modules/web/controller.js";
 
   function seekVideoBy(deltaSec) {
     if (!state.playingVideo || state.playerKind === "music") return;
+    if (state.playerKind === "twitch" || state.playerKind === "kick") return;
     const vid = document.getElementById("sp-live-video");
     const aud = document.getElementById("sp-yt-audio");
     if (!vid) return;
@@ -2492,399 +2308,36 @@ import { createWebTab, createWebController } from "./modules/web/controller.js";
     }
   }
 
-  function buildLiveChatRowDom(m) {
-    const row = document.createElement("div");
-    row.className = "live-chat-line";
-    const authorSpan = document.createElement("span");
-    authorSpan.className = "live-chat-author";
-    authorSpan.style.color = m.color || "var(--accent)";
-    authorSpan.textContent = m.author || "Usuario";
-    row.appendChild(authorSpan);
+  const liveChatCtrl = createLiveChatController({
+    state,
+    getHlsInstance: () => hlsInstance,
+  });
+  const {
+    buildLiveChatRowDom,
+    ensureChatEventListeners,
+    flushChatSyncQueue,
+    clearChatSyncQueue,
+    getLiveChatSyncDelayMs,
+    deliverLiveChatMsg,
+    closeActiveLiveChat,
+    hydrateAndConnectLiveChat,
+    toggleLiveChat,
+  } = liveChatCtrl;
 
-    const segs = Array.isArray(m.segments) && m.segments.length ? m.segments : [{ kind: "text", text: m.text || "", url: "" }];
-    for (const seg of segs) {
-      if (seg.kind === "emote" && seg.url) {
-        const img = document.createElement("img");
-        img.className = "chat-emote";
-        img.src = seg.url;
-        img.alt = seg.text || "";
-        img.title = seg.text || "";
-        img.loading = "lazy";
-        img.decoding = "async";
-        img.onerror = () => {
-          const fb = document.createElement("span");
-          fb.textContent = seg.text || "";
-          img.replaceWith(fb);
-        };
-        row.appendChild(img);
-      } else {
-        const tSpan = document.createElement("span");
-        tSpan.textContent = seg.text || "";
-        row.appendChild(tSpan);
-      }
-    }
-    return row;
-  }
-
-  function ensureChatEventListeners() {
-    if (chatListenersReady) return;
-    const evApi = window.__TAURI__ && window.__TAURI__.event;
-    if (!evApi || !evApi.listen) return;
-    chatListenersReady = true;
-
-    evApi.listen("live-chat-status", (ev) => {
-      const d = ev && ev.payload;
-      if (!d) return;
-      state.liveChatStatus = d.detail || d.status || "";
-      const stEl = document.getElementById("live-chat-status");
-      if (stEl) stEl.textContent = state.liveChatStatus;
-    });
-
-    evApi.listen("live-chat-msg", (ev) => {
-      deliverLiveChatMsg(ev && ev.payload);
-    });
-  }
-
-  const chatSyncPending = [];
-  let chatSyncFlushTimer = null;
-
-  function flushChatSyncQueue(immediate = false) {
-    if (chatSyncFlushTimer) {
-      clearTimeout(chatSyncFlushTimer);
-      chatSyncFlushTimer = null;
-    }
-    const now = Date.now();
-    const list = document.getElementById("live-chat-messages");
-    const wasAtBottom = list ? (list.scrollHeight - list.scrollTop - list.clientHeight < 60) : false;
-    let appended = false;
-    while (chatSyncPending.length > 0 && (immediate || chatSyncPending[0].showAt <= now)) {
-      const entry = chatSyncPending.shift();
-      const m = entry && entry.msg;
-      if (!m) continue;
-      if (state.liveChatOpen && list) {
-        list.appendChild(buildLiveChatRowDom(m));
-        appended = true;
-      }
-    }
-    if (appended && list) {
-      while (list.children.length > 120) {
-        list.firstElementChild.remove();
-      }
-      if (wasAtBottom) list.scrollTop = list.scrollHeight;
-    }
-    if (chatSyncPending.length > 0) {
-      const waitMs = Math.max(80, Math.min(1000, chatSyncPending[0].showAt - Date.now()));
-      chatSyncFlushTimer = setTimeout(() => flushChatSyncQueue(false), waitMs);
-    }
-  }
-
-  function clearChatSyncQueue() {
-    if (chatSyncFlushTimer) {
-      clearTimeout(chatSyncFlushTimer);
-      chatSyncFlushTimer = null;
-    }
-    chatSyncPending.length = 0;
-  }
-
-  function getLiveChatSyncDelayMs() {
-    if (!state.chatSyncEnabled) return 0;
-    if (hlsInstance && Number.isFinite(hlsInstance.latency) && hlsInstance.latency > 0.5) {
-      return Math.max(0, Math.min(15000, Math.round(hlsInstance.latency * 1000)));
-    }
-    return 0;
-  }
-
-  function deliverLiveChatMsg(m) {
-    if (!m) return;
-    if (state.activeChatKey) {
-      if (state.cachedChatLog.key !== state.activeChatKey) {
-        state.cachedChatLog = { key: state.activeChatKey, seenIds: new Set(), messages: [] };
-      }
-      const msgId = String(m.id || "");
-      if (msgId && state.cachedChatLog.seenIds.has(msgId)) return;
-      if (msgId) state.cachedChatLog.seenIds.add(msgId);
-      state.cachedChatLog.messages.push(m);
-      while (state.cachedChatLog.messages.length > 80) {
-        const evicted = state.cachedChatLog.messages.shift();
-        if (evicted && evicted.id) state.cachedChatLog.seenIds.delete(String(evicted.id));
-      }
-    }
-    if (!state.liveChatOpen) return;
-    const delayMs = getLiveChatSyncDelayMs();
-    if (delayMs > 400) {
-      chatSyncPending.push({ showAt: Date.now() + delayMs, msg: m });
-      while (chatSyncPending.length > 120) chatSyncPending.shift();
-      if (!chatSyncFlushTimer) {
-        chatSyncFlushTimer = setTimeout(() => flushChatSyncQueue(false), Math.min(delayMs, 500));
-      }
-      return;
-    }
-    const list = document.getElementById("live-chat-messages");
-    if (!list) return;
-    const wasAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
-    list.appendChild(buildLiveChatRowDom(m));
-    while (list.children.length > 120) {
-      list.firstElementChild.remove();
-    }
-    if (wasAtBottom) {
-      list.scrollTop = list.scrollHeight;
-    }
-  }
-
-  function closeActiveLiveChat() {
-    clearChatSyncQueue();
-    state.activeChatKey = "";
-    if (state.liveChatOpen) {
-      state.liveChatOpen = false;
-      document.body.classList.remove("live-chat-open");
-      tauriInvoke("close_live_chat").catch(() => {});
-    }
-  }
-
-  function hydrateAndConnectLiveChat(platform, channel, chatroomId = null) {
-    const plat = String(platform || "").trim().toLowerCase();
-    const ch = String(channel || "").trim().replace(/^@/, "").toLowerCase();
-    if (!ch || (plat !== "twitch" && plat !== "kick")) return;
-    const chatKey = `${plat}:${ch}`;
-    state.activeChatKey = chatKey;
-    if (state.cachedChatLog.key !== chatKey) {
-      state.cachedChatLog = { key: chatKey, seenIds: new Set(), messages: [] };
-    }
-    ensureChatEventListeners();
-    const list = document.getElementById("live-chat-messages");
-    if (list) {
-      const frag = document.createDocumentFragment();
-      for (const msg of state.cachedChatLog.messages) {
-        frag.appendChild(buildLiveChatRowDom(msg));
-      }
-      list.replaceChildren(frag);
-      list.scrollTop = list.scrollHeight;
-    }
-    tauriInvoke("open_live_chat", {
-      platform: plat,
-      channel: ch,
-      chatroomId: chatroomId || null,
-    }).catch(() => {});
-  }
-
-  function toggleLiveChat() {
-    if (!state.playerOpen || !state.playingVideo || (state.playerKind !== "twitch" && state.playerKind !== "kick")) return;
-    state.liveChatOpen = !state.liveChatOpen;
-    document.body.classList.toggle("live-chat-open", state.liveChatOpen);
-    const layout = document.getElementById("video-live-layout");
-    if (layout) layout.classList.toggle("chat-open", state.liveChatOpen);
-    document.querySelectorAll('[data-action="toggle-live-chat"]').forEach((b) => {
-      b.classList.toggle("active", state.liveChatOpen);
-    });
-    if (state.liveChatOpen) {
-      hydrateAndConnectLiveChat(
-        state.playerKind,
-        state.playingVideo.login || state.playingVideo.id,
-        state.playingVideo.chatroomId || null
-      );
-    } else {
-      state.activeChatKey = "";
-      tauriInvoke("close_live_chat").catch(() => {});
-    }
-  }
-
-  async function ensureLiveFeedFor(p, subtab, query, force = false) {
-    if (p !== "twitch" && p !== "kick") return;
-    const feed = state.liveFeeds[p];
-    const q = (query || "").trim();
-    const favSig = subtab === "Favoritos" ? Array.from(state.favorites[p]).sort().join(",") : "";
-    const key = `${p}|${q}|${subtab}|${favSig}`;
-    if (!force && feed.key === key && (feed.loading || feed.items.length > 0)) {
-      return;
-    }
-
-    feed.key = key;
-    const seq = ++feed.reqSeq;
-    const shouldRenderActive = () =>
-      state.platform === p && !state.playerOpen && state.subtab === subtab && (state.searchQuery || "").trim() === q;
-
-    if (subtab === "Favoritos" && !q && state.favorites[p].size === 0) {
-      feed.loading = false;
-      feed.error = "";
-      feed.items = [];
-      if (shouldRenderActive()) renderContent(true);
-      return;
-    }
-
-    feed.loading = true;
-    feed.error = "";
-    if (shouldRenderActive()) renderContent(false);
-
-    try {
-      if (q) {
-        const res = await tauriInvoke(p === "twitch" ? "twitch_search_channels" : "kick_search_channels", { query: q });
-        if (seq !== feed.reqSeq) return;
-        const streams = res && Array.isArray(res.streams) ? res.streams.map(normalizeLiveItem) : [];
-        const channels = res && Array.isArray(res.channels) ? res.channels.map(normalizeLiveItem) : [];
-        const categories = res && Array.isArray(res.categories) ? res.categories : [];
-        feed.streams = streams;
-        feed.channels = channels;
-        feed.categories = categories;
-        feed.items = [...streams, ...channels];
-      } else if (subtab === "Favoritos") {
-        const list = Array.from(state.favorites[p]);
-        const rawList = await tauriInvoke(
-          p === "twitch" ? "twitch_get_channels_status" : "kick_get_channels_status",
-          p === "twitch" ? { logins: list } : { slugs: list }
-        );
-        if (seq !== feed.reqSeq) return;
-        feed.items = Array.isArray(rawList) ? rawList.map(normalizeLiveItem) : [];
-        feed.streams = [];
-        feed.channels = [];
-        feed.categories = [];
-      } else {
-        const lang = subtab === "Español" ? "ES" : "ALL";
-        const rawList = await tauriInvoke(p === "twitch" ? "twitch_get_streams" : "kick_get_streams", {
-          language: lang,
-          limit: 54,
-        });
-        if (seq !== feed.reqSeq) return;
-        feed.items = Array.isArray(rawList) ? rawList.map(normalizeLiveItem) : [];
-        feed.streams = [];
-        feed.channels = [];
-        feed.categories = [];
-      }
-      feed.loading = false;
-      feed.error = "";
-      if (shouldRenderActive()) {
-        renderContent(true);
-      }
-    } catch (err) {
-      if (seq !== feed.reqSeq) return;
-      feed.loading = false;
-      feed.error = String(err || "Error de conexión");
-      if (shouldRenderActive()) {
-        renderContent(false);
-      }
-    }
-  }
-
-  function ensureLiveFeed(force = false) {
-    if (state.platform === "kick" && state.subtab === "Categorías") {
-      return ensureKickCategories(state.searchQuery, force);
-    }
-    return ensureLiveFeedFor(state.platform, state.subtab, state.searchQuery, force);
-  }
-
-  async function ensureKickCategories(query = "", force = false) {
-    const kc = state.kickCategories;
-    const clean = String(query || "").trim();
-    if (!force && kc.query === clean && (kc.loading || kc.items.length > 0)) return;
-    const seq = ++kc.reqSeq;
-    kc.query = clean;
-    kc.loading = true;
-    kc.error = "";
-    if (state.platform === "kick" && state.subtab === "Categorías" && !state.playerOpen && !state.kickCategoryView) {
-      renderContent(false);
-    }
-    try {
-      const list = await tauriInvoke("kick_get_categories", { query: clean || null });
-      if (seq !== state.kickCategories.reqSeq) return;
-      kc.items = Array.isArray(list) ? list : [];
-      kc.loading = false;
-      kc.error = "";
-    } catch (err) {
-      if (seq !== state.kickCategories.reqSeq) return;
-      kc.loading = false;
-      kc.error = String(err || "No se pudieron cargar las categorías de Kick.");
-    }
-    if (state.platform === "kick" && state.subtab === "Categorías" && !state.playerOpen && !state.kickCategoryView) {
-      renderContent(true);
-    }
-  }
-
-  async function openKickCategory(slug, name, langOverride = null, preserveFromPlayer = null) {
-    const cleanSlug = String(slug || "").trim().toLowerCase();
-    const cleanName = String(name || "").trim();
-    if (!cleanSlug && !cleanName) return;
-
-    const cameFromKickPlayer = preserveFromPlayer !== null
-      ? Boolean(preserveFromPlayer)
-      : Boolean(state.playerOpen && state.playerKind === "kick");
-    const cameWithKickChat = preserveFromPlayer !== null
-      ? Boolean(state.kickCategoryView && state.kickCategoryView.fromPlayerChat)
-      : Boolean(cameFromKickPlayer && state.liveChatOpen);
-
-    if (state.fullscreen || fsTransitioning) await setFullscreen(false);
-    closeActiveLiveChat();
-    state.autoMinimizedVideo = null;
-
-    const initialLang = langOverride || (state.kickCategoryView && state.kickCategoryView.lang) || (state.subtab === "Global" ? "ALL" : "ES");
-    const prevSeq = (state.kickCategoryView && state.kickCategoryView.reqSeq) || 0;
-    const seq = prevSeq + 1;
-    const prevCatMeta = (state.kickCategoryView && (state.kickCategoryView.slug === cleanSlug || state.kickCategoryView.name === cleanName))
-      ? state.kickCategoryView.category
-      : ((state.kickCategories.items || []).find((c) => (cleanSlug && c.slug === cleanSlug) || (cleanName && c.name.toLowerCase() === cleanName.toLowerCase())) || null);
-
-    state.platform = "kick";
-    state.alerts.delete("kick");
-    state.playerOpen = false;
-    state.channelView = null;
-    state.kickCategoryView = {
-      slug: cleanSlug,
-      name: cleanName || (prevCatMeta && prevCatMeta.name) || cleanSlug,
-      lang: initialLang,
-      loading: true,
-      error: "",
-      category: prevCatMeta,
-      streams: [],
-      page: 0,
-      fromPlayer: cameFromKickPlayer,
-      fromPlayerChat: cameWithKickChat,
-      reqSeq: seq,
-    };
-    renderAll(true);
-
-    try {
-      let activeLang = initialLang;
-      let res = await tauriInvoke("kick_get_category_streams", {
-        categorySlug: cleanSlug || null,
-        categoryName: cleanName || null,
-        language: activeLang,
-        limit: 48,
-      });
-      if (!state.kickCategoryView || state.kickCategoryView.reqSeq !== seq) return;
-      let streams = Array.isArray(res && res.streams) ? res.streams.map(normalizeLiveItem) : [];
-
-      // If user clicked a category without forcing ES and there are 0 Spanish streams right now, fallback to Global automatically
-      if (!streams.length && langOverride === null && activeLang === "ES") {
-        activeLang = "ALL";
-        res = await tauriInvoke("kick_get_category_streams", {
-          categorySlug: (res && res.slug) || cleanSlug || null,
-          categoryName: (res && res.name) || cleanName || null,
-          language: "ALL",
-          limit: 48,
-        });
-        if (!state.kickCategoryView || state.kickCategoryView.reqSeq !== seq) return;
-        streams = Array.isArray(res && res.streams) ? res.streams.map(normalizeLiveItem) : [];
-      }
-
-      state.kickCategoryView = {
-        ...state.kickCategoryView,
-        slug: (res && res.slug) || cleanSlug,
-        name: (res && res.name) || cleanName || cleanSlug,
-        lang: activeLang,
-        loading: false,
-        error: "",
-        category: (res && res.category) || state.kickCategoryView.category,
-        streams,
-        page: 0,
-      };
-    } catch (err) {
-      if (!state.kickCategoryView || state.kickCategoryView.reqSeq !== seq) return;
-      state.kickCategoryView = {
-        ...state.kickCategoryView,
-        loading: false,
-        error: String(err || "No se pudieron cargar los directos de esta categoría."),
-      };
-    }
-    if (state.platform === "kick" && !state.playerOpen) renderContent(true);
-  }
+  const liveFeedsCtrl = createLiveFeedsController({
+    state,
+    renderContent,
+    renderAll,
+    closeActiveLiveChat,
+    isFullscreenTransitioning: () => fsTransitioning,
+    setFullscreen,
+  });
+  const {
+    ensureLiveFeedFor,
+    ensureLiveFeed,
+    ensureKickCategories,
+    openKickCategory,
+  } = liveFeedsCtrl;
 
   function activeThemeColors() {
     if (state.followSystemTheme) {
@@ -3918,7 +3371,7 @@ import { createWebTab, createWebController } from "./modules/web/controller.js";
     };
 
     rail.innerHTML = `
-      <div data-tauri-drag-region style="margin-bottom:6px;width:36px;height:36px;display:flex;align-items:center;justify-content:center">
+      <div data-sp-drag style="margin-bottom:6px;width:36px;height:36px;display:flex;align-items:center;justify-content:center">
         ${SP.brandLogoSvg(c.accent, c.base, 28, false)}
       </div>
       ${primary.map(btnHtml).join("")}
@@ -3932,7 +3385,7 @@ import { createWebTab, createWebController } from "./modules/web/controller.js";
           ${pendingCnt > 0 ? `<span class="rail-badge-count">${pendingCnt > 99 ? "99+" : pendingCnt}</span>` : ""}
         </button>`;
       })()}
-      <div class="rail-spacer" data-tauri-drag-region></div>
+      <div class="rail-spacer" data-sp-drag></div>
       <button class="rail-btn" data-open-modal="shortcuts" aria-label="Atajos">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 0 1 5 .5c0 1.5-2.5 2-2.5 3.5"/><circle cx="12" cy="17" r=".8" fill="currentColor"/></svg>
       </button>
@@ -4267,24 +3720,24 @@ import { createWebTab, createWebController } from "./modules/web/controller.js";
          </div>`;
 
     bar.innerHTML = `
-      <div class="brand-chip" data-tauri-drag-region>
+      <div class="brand-chip" data-sp-drag>
         ${SP.platformIconSvg(pObj.id, pObj.color || "var(--accent)", 20)}
         <span>${pObj.label}</span>
       </div>
       ${leftControls}
       ${
         showSearch
-          ? `<div class="drag-spacer" data-tauri-drag-region></div>
+          ? `<div class="drag-spacer" data-sp-drag></div>
              <div class="search-wrap">
                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
                <input id="top-search-input" placeholder="Buscar en ${pObj.label}... [Ctrl+L]" value="${state.searchQuery.replace(/"/g, "&quot;")}" autocomplete="off" />
                <button class="search-clear-btn" data-action="clear-search" title="Limpiar" style="display:${state.searchQuery ? "flex" : "none"}">✕</button>
                <div class="search-suggest-pop" id="search-suggest-pop"></div>
              </div>
-             <div class="drag-spacer" data-tauri-drag-region></div>`
-          : `<div class="drag-spacer" data-tauri-drag-region></div>`
+             <div class="drag-spacer" data-sp-drag></div>`
+          : `<div class="drag-spacer" data-sp-drag></div>`
       }
-      <div class="top-tools" data-tauri-drag-region>
+      <div class="top-tools" data-sp-drag>
         <div class="svc-toggle-bar" title="Activar o apagar servicios">
           ${SP.PLATFORMS.map((p) => {
             const on = isServiceEnabled(p.id);
@@ -5484,17 +4937,17 @@ import { createWebTab, createWebController } from "./modules/web/controller.js";
     }
     if (state.fullscreen) pingFullscreenControls();
     if (e.button !== 0) return;
-    if (!e.target.closest("[data-tauri-drag-region]")) return;
-    if (e.target.closest("button, input, select, a, .search-wrap, .user-chip, .subtab-pill, .tool-btn, .win-controls")) return;
-    const api = window.__TAURI__ && window.__TAURI__.window;
-    if (api && api.getCurrentWindow) api.getCurrentWindow().startDragging().catch(() => {});
-  });
-
-  document.addEventListener("dblclick", (e) => {
-    if (!e.target.closest("[data-tauri-drag-region]")) return;
-    if (e.target.closest("button, input, select, a, .search-wrap, .user-chip, .subtab-pill, .tool-btn, .win-controls")) return;
-    const api = window.__TAURI__ && window.__TAURI__.window;
-    if (api && api.getCurrentWindow) api.getCurrentWindow().toggleMaximize().catch(() => {});
+    const targetEl = e.target instanceof Element ? e.target : (e.target && e.target.parentElement);
+    if (!targetEl || !targetEl.closest("[data-sp-drag]")) return;
+    if (targetEl.closest("button, input, select, a, .search-wrap, .user-chip, .subtab-pill, .tool-btn, .win-controls, .svc-toggle-bar, .web-omni-form")) return;
+    if (e.detail === 2) {
+      e.preventDefault();
+      tauriInvoke("win_toggle_maximize").catch((err) => logError("WIN", `toggle_max_err ${String(err || "")}`));
+      return;
+    }
+    if (e.detail === 1) {
+      tauriInvoke("win_start_dragging").catch((err) => logError("WIN", `drag_err ${String(err || "")}`));
+    }
   });
 
   document.addEventListener("click", (e) => {
@@ -5513,14 +4966,17 @@ import { createWebTab, createWebController } from "./modules/web/controller.js";
     const winBtn = e.target.closest("[data-win]");
     if (winBtn) {
       const w = window.__TAURI__ && window.__TAURI__.window && window.__TAURI__.window.getCurrentWindow();
-      if (!w) return;
-      if (winBtn.dataset.win === "min") w.minimize();
-      if (winBtn.dataset.win === "max") w.toggleMaximize();
+      if (winBtn.dataset.win === "min") {
+        tauriInvoke("win_minimize").catch(() => { if (w) w.minimize(); });
+      }
+      if (winBtn.dataset.win === "max") {
+        tauriInvoke("win_toggle_maximize").catch(() => { if (w) w.toggleMaximize(); });
+      }
       if (winBtn.dataset.win === "close") {
         const api = window.__TAURI__ && window.__TAURI__.core;
         if (api && api.invoke) {
-          api.invoke("quit_app").catch(() => w.close());
-        } else {
+          api.invoke("quit_app").catch(() => { if (w) w.close(); });
+        } else if (w) {
           w.close();
         }
       }
@@ -7343,175 +6799,6 @@ import { createWebTab, createWebController } from "./modules/web/controller.js";
 
     applyTheme();
     setSplash(32, "Verificando cuenta y precargando feeds...");
-
-    function initMiniPipDrag() {
-      const pip = document.getElementById("sp-mini-pip");
-      const resizer = document.getElementById("mini-pip-resize");
-      if (!pip) return;
-      let startX = 0, startY = 0, origL = 0, origT = 0, origW = 296, origR = 0, origB = 0;
-      let dragging = false, resizing = false, moved = false;
-      let pipHideTimer = null;
-
-      function pingPipControls() {
-        pip.classList.add("pip-controls-visible");
-        clearTimeout(pipHideTimer);
-        pipHideTimer = setTimeout(() => {
-          if (
-            !dragging &&
-            !resizing &&
-            !pip.querySelector("#pip-vol-slider:active") &&
-            !pip.querySelector("#pip-seek-slider:active") &&
-            !pip.querySelector(".mini-pip-vol-wrap.open")
-          ) {
-            pip.classList.remove("pip-controls-visible");
-          }
-        }, 1050);
-      }
-
-      function hidePipControls() {
-        clearTimeout(pipHideTimer);
-        if (!dragging && !resizing && !pip.querySelector("#pip-vol-slider:active")) {
-          const vw = document.getElementById("pip-vol-wrap");
-          if (vw) vw.classList.remove("open");
-          pip.classList.remove("pip-controls-visible");
-        }
-      }
-
-      pip.addEventListener("mouseenter", pingPipControls);
-      pip.addEventListener("mousemove", pingPipControls);
-      pip.addEventListener("mouseleave", hidePipControls);
-      pip.addEventListener("input", pingPipControls);
-
-      if (resizer) {
-        resizer.addEventListener("pointerdown", (e) => {
-          if (e.button !== 0) return;
-          e.stopPropagation();
-          resizing = true;
-          const rect = pip.getBoundingClientRect();
-          startX = e.clientX;
-          startY = e.clientY;
-          origW = rect.width;
-          origR = rect.right;
-          origB = rect.bottom;
-          pip.classList.add("dragging");
-          resizer.setPointerCapture(e.pointerId);
-        });
-
-        resizer.addEventListener("pointermove", (e) => {
-          if (!resizing) return;
-          const dx = startX - e.clientX;
-          const dy = Math.round(((startY - e.clientY) * 16) / 9);
-          const delta = Math.abs(dx) >= Math.abs(dy) ? dx : dy;
-          const newW = clampPipWidth(origW + delta);
-          const newH = Math.round((newW * 9) / 16);
-          state.pipWidth = newW;
-          pip.style.width = `${newW}px`;
-          pip.style.height = `${newH}px`;
-          applyPipSizeClasses(pip, newW);
-          pip.style.left = `${Math.max(8, origR - newW)}px`;
-          pip.style.top = `${Math.max(8, origB - newH)}px`;
-        });
-
-        const endResize = (e) => {
-          if (!resizing) return;
-          resizing = false;
-          try { resizer.releasePointerCapture(e.pointerId); } catch (_) {}
-          pip.classList.remove("dragging");
-          positionMiniPipCorner(true);
-          scheduleSaveState();
-        };
-        resizer.addEventListener("pointerup", endResize);
-        resizer.addEventListener("pointercancel", endResize);
-      }
-
-      pip.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0) return;
-        if (e.target.closest("button") || e.target.closest("input") || e.target.closest("#mini-pip-resize") || e.target.closest(".mini-pip-vol-pop") || e.target.closest(".mini-pip-seek-wrap")) return;
-        dragging = true;
-        moved = false;
-        const rect = pip.getBoundingClientRect();
-        startX = e.clientX;
-        startY = e.clientY;
-        origL = rect.left;
-        origT = rect.top;
-        pip.setPointerCapture(e.pointerId);
-      });
-
-      pip.addEventListener("pointermove", (e) => {
-        if (!dragging) return;
-        const dx = e.clientX - startX;
-        const dy = e.clientY - startY;
-        if (!moved && Math.hypot(dx, dy) > 5) {
-          moved = true;
-          pip.classList.add("dragging");
-        }
-        if (!moved) return;
-        const maxL = window.innerWidth - pip.offsetWidth - 8;
-        const maxT = window.innerHeight - pip.offsetHeight - 8;
-        const nx = Math.max(8, Math.min(maxL, origL + dx));
-        const ny = Math.max(8, Math.min(maxT, origT + dy));
-        pip.style.left = `${nx}px`;
-        pip.style.top = `${ny}px`;
-      });
-
-      let pipClickTimer = null;
-      let pipLastTapTs = 0;
-
-      const endDrag = (e) => {
-        if (!dragging) return;
-        dragging = false;
-        try { pip.releasePointerCapture(e.pointerId); } catch (_) {}
-        pip.classList.remove("dragging");
-        if (!moved) {
-          const now = performance.now();
-          if (now - pipLastTapTs < 260) {
-            pipLastTapTs = 0;
-            clearTimeout(pipClickTimer);
-            pipClickTimer = null;
-            toggleTheater();
-            return;
-          }
-          pipLastTapTs = now;
-          clearTimeout(pipClickTimer);
-          pipClickTimer = setTimeout(() => {
-            pipClickTimer = null;
-            if (state.playingVideo && (!state.playerOpen || state.playerKind === "music")) {
-              state.paused = !state.paused;
-              syncVideoElementState();
-              if (state.paused) saveYtPlaybackProgress(true);
-              pingPipControls();
-            }
-          }, 230);
-          return;
-        }
-        const rect = pip.getBoundingClientRect();
-        const cx = rect.left + rect.width / 2;
-        const cy = rect.top + rect.height / 2;
-        const corners = ["tl", "tr", "bl", "br"];
-        let best = "br";
-        let bestDist = Infinity;
-        for (const c of corners) {
-          const pt = pipCornerCoords(c);
-          const pcx = pt.left + pip.offsetWidth / 2;
-          const pcy = pt.top + pip.offsetHeight / 2;
-          const d = Math.hypot(cx - pcx, cy - pcy);
-          if (d < bestDist) {
-            bestDist = d;
-            best = c;
-          }
-        }
-        state.pipCorner = best;
-        positionMiniPipCorner(true);
-        scheduleSaveState();
-      };
-
-      pip.addEventListener("pointerup", endDrag);
-      pip.addEventListener("pointercancel", endDrag);
-      window.addEventListener("resize", () => {
-        state.pipWidth = clampPipWidth(state.pipWidth);
-        if (!pip.classList.contains("hidden")) positionMiniPipCorner(false);
-      });
-    }
 
     let updateNotifiedSource = "";
     function pollUpdateReady() {

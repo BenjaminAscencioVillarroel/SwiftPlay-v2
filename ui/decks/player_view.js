@@ -217,7 +217,7 @@ export function renderPlayerView(state, animate) {
       <div class="video-live-layout ${sideOpen ? "chat-open" : ""}" id="video-live-layout">
         <div class="video-main-col">
           <div class="video-stage" id="video-stage">
-            <div class="video-hover-chrome" data-tauri-drag-region>
+            <div class="video-hover-chrome" data-sp-drag>
               ${winControlsHtml()}
             </div>
             <div class="vol-hud" id="video-vol-hud">🔊 ${curVol}%</div>
@@ -259,17 +259,19 @@ export function renderPlayerView(state, animate) {
               <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(v.title)} — <span style="color:var(--muted);font-weight:500">${esc(v.author)}</span></span>
               <span id="yt-fs-time" style="color:${isLive ? "var(--svc-color, #FF0033)" : "var(--muted)"};flex-shrink:0">${isLive ? (liveAtEdge ? `● EN VIVO · ${liveCurStr}` : `● -${formatSec(liveBehindSec)} · ${liveCurStr}`) : `${curTimeStr} / ${esc(durTimeStr)}`}</span>
             </div>
-            ${isLive
-      ? `<div class="vbar-seek-row is-live">
-           <span class="vbar-seek-time cur" id="yt-cur-time" title="Tiempo transcurrido del directo">${liveCurStr}</span>
-           <input class="seek-slider live-seek-slider" type="range" min="0" max="1000" value="${livePctVal}" style="--range-pct:${livePctCss}" data-seek="video" aria-label="Barra de tiempo del directo" />
-           <button type="button" class="vbar-live-time-btn ${liveAtEdge ? "at-edge" : "is-behind"}" id="yt-dur-time" data-action="seek-live-edge" title="${liveAtEdge ? "Reproduciendo en vivo" : "Volver al punto en vivo"}">${esc(liveRightLabel)}</button>
-         </div>`
-      : `<div class="vbar-seek-row">
-           <span class="vbar-seek-time cur" id="yt-cur-time">${curTimeStr}</span>
-           <input class="seek-slider" type="range" min="0" max="1000" value="${seekVal}" style="--range-pct:${seekPctCss}" data-seek="video" aria-label="Barra de progreso del video" />
-           <span class="vbar-seek-time" id="yt-dur-time">${esc(durTimeStr)}</span>
-         </div>`
+            ${isStreamLive
+      ? ""
+      : isLive
+        ? `<div class="vbar-seek-row is-live">
+             <span class="vbar-seek-time cur" id="yt-cur-time" title="Tiempo transcurrido del directo">${liveCurStr}</span>
+             <input class="seek-slider live-seek-slider" type="range" min="0" max="1000" value="${livePctVal}" style="--range-pct:${livePctCss}" data-seek="video" aria-label="Barra de tiempo del directo" />
+             <button type="button" class="vbar-live-time-btn ${liveAtEdge ? "at-edge" : "is-behind"}" id="yt-dur-time" data-action="seek-live-edge" title="${liveAtEdge ? "Reproduciendo en vivo" : "Volver al punto en vivo"}">${esc(liveRightLabel)}</button>
+           </div>`
+        : `<div class="vbar-seek-row">
+             <span class="vbar-seek-time cur" id="yt-cur-time">${curTimeStr}</span>
+             <input class="seek-slider" type="range" min="0" max="1000" value="${seekVal}" style="--range-pct:${seekPctCss}" data-seek="video" aria-label="Barra de progreso del video" />
+             <span class="vbar-seek-time" id="yt-dur-time">${esc(durTimeStr)}</span>
+           </div>`
     }
             <div class="fs-row-main">
               <div class="vbar-left">
