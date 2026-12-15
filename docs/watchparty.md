@@ -33,7 +33,7 @@ Documentación técnica de **Escuchar juntos** en YT Music: cuentas únicas en C
 ## 3. Protocolo Worker y Comandos Tauri
 
 ### Endpoints HTTP (`watchparty_relay/src/index.js`)
-* `GET /health` o `GET /` → `{ ok, service, version: 3, auth_supported: true, friend_requests_supported: true, rev_monotonic: true, online, dm_supported, file_supported }`
+* `GET /health` o `GET /` → `{ ok, service, version: 3, auth_supported: true, friend_requests_supported: true, rev_monotonic: true, room_reconnect_grace: true, online, dm_supported, file_supported }`
 * `GET /api/check-username?u=<usuario>` → `{ ok, valid, available, username }`
 * `POST /api/register` → `{ username, password }`
 * `POST /api/login` → `{ username, password }`
@@ -67,7 +67,10 @@ Documentación técnica de **Escuchar juntos** en YT Music: cuentas únicas en C
 * **Volumen/mute sin spam de red:** `syncMusicElementState({ skipWpSync: true })` evita emitir `party_sync` cuando solo cambia el volumen o mute local.
 * **Propagación de cola y protección contra downgrade por `presence`:** el invitado omite `ytm_get_radio` cuando entra vía `fromWpSync`; `resolveAndPlayMusic` omite `pushWpPresence` cuando `fromWpSync === true`; `applyRemotePartyState` limpia `wpPresenceTimer`; y `controller.js` rechaza degradar una cola >1 pista con un payload `action="presence"` de 1 canción. Cuando el anfitrión completa `ytm_get_radio`, emite `pushWpPartyAction("queue")` para propagar la lista completa.
 * **Tarjeta flotante de sala (`En sala (N)`):** [`ui/decks/player_view.js`](../ui/decks/player_view.js) y [`ui/styles/decks.css`](../ui/styles/decks.css) renderizan `.music-wp-room-list` en `.music-cover-top-right` justo debajo de la pill `128 kbps · Radio infinita`, alineados exactamente al mismo ancho (`align-items: stretch; width: 100%;`), con clic rápido hacia la pestaña `Escuchar juntos`.
-* **Reconexión resiliente:** `watchparty.rs` recuerda `active_party_host` en `WpRuntime` y envía automáticamente `join_party` tras `hello` si el WebSocket se reconecta dentro de una sala.
+* **Reconexión resiliente y ventana de gracia de sala (`25 s`):**
+  * En Cloudflare Worker (`HOST_RECONNECT_GRACE_MS = 25_000`), si el anfitrión sufre un corte breve TLS/WebSocket, `_cleanupSocket` no destruye ni expulsa inmediatamente la sala (conservando `_rooms` e ignorando cierres tardíos de sockets ya reemplazados) y programa `_pruneExpiredGraceRooms()` para cerrarla solo si no vuelve en 25 s. Al reconectar con `hello`, reincorpora al anfitrión y re-emite `party_members` + `party_state` (`action: "reconnect"`).
+  * En Rust, `watchparty.rs` usa `ping` cada `18 s`, guarda `rt.config.music` en cada `wp_party_sync` y recuerda `active_party_host` en `WpRuntime` para reenviar `join_party` tras `hello`.
+  * En UI (`controller.js`), si el invitado recibe `party_members` vacío o detecta que el host volvió online, intenta auto-rejoin (`wp_join_music_party`) y solo abandona la sala si tras `35 s` el host no regresa.
 
 ---
 

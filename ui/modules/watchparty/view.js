@@ -200,7 +200,9 @@ export function renderMusicWatchPartyPanel(state, compact = false) {
               <div style="font-size:11.5px;color:var(--muted);margin-top:2px">
                 ${isHost
                   ? `${members.length || 1} en sala · ${wp.allowGuestControl ? "Control compartido" : "Invitados solo escuchan"}`
-                  : `${readOnly ? "Solo escuchar (controles bloqueados)" : "Control compartido activo"}`}
+                  : (wp.partyNeedsRejoin
+                    ? "Reconectando con la sala..."
+                    : `${readOnly ? "Solo escuchar (controles bloqueados)" : "Control compartido activo"}`)}
                 ${members.length ? ` · ${members.map((m) => esc(m.name || m.code)).join(", ")}` : ""}
               </div>
             </div>

@@ -11,6 +11,7 @@ const MAX_PASSWORD_LEN = 72;
 const MAX_ACCOUNT_TOKENS = 5;
 const PBKDF2_ITERATIONS = 100_000;
 const STALE_SOCKET_MS = 75_000;
+const HOST_RECONNECT_GRACE_MS = 25_000;
 const ALARM_INTERVAL_MS = 60_000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_OFFLINE_FILE_BYTES = 80 * 1024;
@@ -259,6 +260,61 @@ export class WatchPartyHub {
     }
   }
 
+  async _scheduleGraceAlarm(targetMs) {
+    const now = Date.now();
+    const existing = await this.ctx.storage.getAlarm();
+    if (!existing || existing <= now || existing > targetMs) {
+      await this.ctx.storage.setAlarm(Math.max(now + 1000, targetMs));
+    }
+  }
+
+  async _pruneExpiredGraceRooms() {
+    const now = Date.now();
+    const expiredHosts = new Set();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = this._getAttachment(ws);
+      if (!att || !att.code || !att.host_offline_since) continue;
+      let changed = false;
+      for (const deck of ["video", "music"]) {
+        const offlineSince = Number(att.host_offline_since[deck] || 0);
+        const hostCode = att.joined?.[deck];
+        if (!offlineSince || !hostCode || hostCode === att.code) continue;
+        if (this._socketsByCode.has(hostCode)) {
+          delete att.host_offline_since[deck];
+          changed = true;
+          continue;
+        }
+        if (now - offlineSince >= HOST_RECONNECT_GRACE_MS) {
+          att.joined[deck] = null;
+          delete att.host_offline_since[deck];
+          this._removeMemberFromRoom(hostCode, deck, att.code);
+          changed = true;
+          expiredHosts.add(`${hostCode}:${deck}`);
+          this._send(ws, {
+            type: "party_notice",
+            message: "La sala se cerró porque el anfitrión se desconectó.",
+          });
+          this._send(ws, {
+            type: "party_members",
+            host_code: hostCode,
+            deck,
+            members: [],
+            allow_guest_control: false,
+          });
+        }
+      }
+      if (changed) {
+        this._setAttachment(ws, att);
+      }
+    }
+    for (const roomKey of expiredHosts) {
+      const set = this._rooms.get(roomKey);
+      if (set && set.size === 0) {
+        this._rooms.delete(roomKey);
+      }
+    }
+  }
+
   async _pruneStaleSockets() {
     const now = Date.now();
     const stale = [];
@@ -278,6 +334,7 @@ export class WatchPartyHub {
       }
       await this._cleanupSocket(ws, { notifyOffline: true });
     }
+    await this._pruneExpiredGraceRooms();
   }
 
   async alarm() {
@@ -780,6 +837,7 @@ export class WatchPartyHub {
         auth_supported: true,
         friend_requests_supported: true,
         rev_monotonic: true,
+        room_reconnect_grace: true,
         online: this._socketsByCode.size,
         dm_supported: true,
         file_supported: true,
@@ -842,13 +900,14 @@ export class WatchPartyHub {
     }
 
     const oldWs = this._socketsByCode.get(code);
+    const oldAtt = oldWs ? this._getAttachment(oldWs) : null;
     if (oldWs) {
       try {
         oldWs.close(4001, "Replaced by newer connection");
       } catch {
         // Ignore
       }
-      await this._cleanupSocket(oldWs, { notifyOffline: false });
+      await this._cleanupSocket(oldWs, { notifyOffline: false, preserveRooms: true });
     }
 
     const pair = new WebSocketPair();
@@ -859,14 +918,15 @@ export class WatchPartyHub {
       secret: accountOwned ? "" : authSecret,
       account_owned: accountOwned,
       name: displayName,
-      avatar_url: stored?.avatar_url || "",
+      avatar_url: stored?.avatar_url || oldAtt?.avatar_url || "",
       friends: initialFriends,
-      status: "idle",
-      share_enabled: true,
-      allow_guest_control: true,
-      video: null,
-      music: null,
-      joined: { video: null, music: null },
+      status: oldAtt?.status || "idle",
+      share_enabled: oldAtt ? oldAtt.share_enabled !== false : true,
+      allow_guest_control: oldAtt ? oldAtt.allow_guest_control !== false : true,
+      video: oldAtt?.video || null,
+      music: oldAtt?.music || null,
+      joined: oldAtt?.joined || { video: null, music: null },
+      host_offline_since: oldAtt?.host_offline_since || {},
       last_seen_ms: Date.now(),
     };
 
@@ -974,6 +1034,39 @@ export class WatchPartyHub {
       }
       await this._broadcastFriendState(att.code);
       await this._flushInbox(ws, att.code);
+      for (const deck of ["video", "music"]) {
+        const hostRoom = this._rooms.get(this._roomKey(att.code, deck));
+        if (hostRoom && hostRoom.size > 0) {
+          att.joined = att.joined || { video: null, music: null };
+          att.joined[deck] = att.code;
+          this._addMemberToRoom(att.code, deck, att.code);
+          this._setAttachment(ws, att);
+          for (const memberCode of hostRoom) {
+            if (memberCode === att.code) continue;
+            const mWs = this._socketsByCode.get(memberCode);
+            const mAtt = mWs ? this._getAttachment(mWs) : null;
+            if (mWs && mAtt && mAtt.host_offline_since?.[deck]) {
+              delete mAtt.host_offline_since[deck];
+              this._setAttachment(mWs, mAtt);
+            }
+          }
+          this._broadcastRoomMembers(att.code, deck);
+          const deckState = deck === "music" ? att.music : att.video;
+          if (deckState && deckState.video_id) {
+            this._bumpRev(att.code, deck);
+            this._broadcastPartyState(att.code, deck, "sync", "reconnect", att.code, att.name, att.code);
+          }
+        } else if (att.joined?.[deck] && att.joined[deck] !== att.code) {
+          const targetHost = att.joined[deck];
+          if (this._socketsByCode.has(targetHost) || this._rooms.has(this._roomKey(targetHost, deck))) {
+            this._addMemberToRoom(targetHost, deck, att.code);
+            this._broadcastRoomMembers(targetHost, deck);
+          } else {
+            att.joined[deck] = null;
+            this._setAttachment(ws, att);
+          }
+        }
+      }
       return;
     }
 
@@ -1587,43 +1680,48 @@ export class WatchPartyHub {
     }
   }
 
-  async _cleanupSocket(ws, { notifyOffline = true } = {}) {
+  async _cleanupSocket(ws, { notifyOffline = true, preserveRooms = false } = {}) {
     const att = this._getAttachment(ws);
     if (!att || !att.code) return;
     const currentWs = this._socketsByCode.get(att.code);
+    if (currentWs && currentWs !== ws) {
+      return;
+    }
     if (currentWs === ws) {
       this._socketsByCode.delete(att.code);
     }
+    if (preserveRooms) {
+      return;
+    }
 
+    let scheduledGrace = false;
+    const now = Date.now();
     for (const deck of ["video", "music"]) {
       const hostCode = att.joined?.[deck];
-      if (hostCode) {
+      if (hostCode && hostCode !== att.code) {
         this._removeMemberFromRoom(hostCode, deck, att.code);
         this._broadcastRoomMembers(hostCode, deck);
       }
       const ownRoom = this._rooms.get(this._roomKey(att.code, deck));
       if (ownRoom && ownRoom.size > 0) {
-        for (const memberCode of [...ownRoom]) {
-          const mWs = this._socketsByCode.get(memberCode);
-          const mAtt = mWs ? this._getAttachment(mWs) : null;
-          if (mWs && mAtt) {
-            mAtt.joined[deck] = null;
-            this._setAttachment(mWs, mAtt);
-            this._send(mWs, {
-              type: "party_notice",
-              message: `${att.name || att.code} cerró SwiftPlay.`,
-            });
-            this._send(mWs, {
-              type: "party_members",
-              host_code: att.code,
-              deck,
-              members: [],
-              allow_guest_control: false,
-            });
+        this._removeMemberFromRoom(att.code, deck, att.code);
+        const remaining = this._rooms.get(this._roomKey(att.code, deck));
+        if (remaining && remaining.size > 0) {
+          for (const memberCode of [...remaining]) {
+            if (memberCode === att.code) continue;
+            const mWs = this._socketsByCode.get(memberCode);
+            const mAtt = mWs ? this._getAttachment(mWs) : null;
+            if (mWs && mAtt) {
+              mAtt.host_offline_since = { ...(mAtt.host_offline_since || {}), [deck]: now };
+              this._setAttachment(mWs, mAtt);
+              scheduledGrace = true;
+            }
           }
         }
-        this._rooms.delete(this._roomKey(att.code, deck));
       }
+    }
+    if (scheduledGrace) {
+      await this._scheduleGraceAlarm(now + HOST_RECONNECT_GRACE_MS + 1000);
     }
 
     if (notifyOffline) {

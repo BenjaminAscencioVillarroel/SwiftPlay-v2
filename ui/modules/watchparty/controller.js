@@ -22,6 +22,48 @@ export function createWatchPartyController({
   let wpPresenceTimer = null;
   let wpSeekSyncTimer = null;
   let wpStatusPollTimer = null;
+  let wpRejoinTimer = null;
+  let wpHostDropTimer = null;
+
+  function clearRejoinTimers() {
+    clearTimeout(wpRejoinTimer);
+    wpRejoinTimer = null;
+    clearTimeout(wpHostDropTimer);
+    wpHostDropTimer = null;
+    wpState().partyNeedsRejoin = false;
+  }
+
+  function scheduleHostDropTimeout(hostCode) {
+    if (wpHostDropTimer) return;
+    wpHostDropTimer = setTimeout(() => {
+      wpHostDropTimer = null;
+      const wp = wpState();
+      if (!wp.partyNeedsRejoin || !wp.partyHostCode || wp.partyHostCode !== hostCode) return;
+      clearTimeout(wpRejoinTimer);
+      wpRejoinTimer = null;
+      wp.partyNeedsRejoin = false;
+      tauriInvoke("wp_leave_music_party").catch(() => {});
+      wp.partyHostCode = "";
+      wp.partyHostName = "";
+      wp.partyMembers = [];
+      wp.partyRev = 0;
+      renderBottomBar();
+      refreshVisibleUi();
+      showWpToast("La sala se cerró porque el anfitrión se desconectó.");
+    }, 35000);
+  }
+
+  function attemptPartyRejoin(hostCode, delayMs = 0) {
+    if (!hostCode) return;
+    clearTimeout(wpRejoinTimer);
+    wpRejoinTimer = setTimeout(() => {
+      wpRejoinTimer = null;
+      const wp = wpState();
+      if (!wp.connected || !wp.partyNeedsRejoin || wp.partyHostCode !== hostCode) return;
+      logInfo("WATCHPARTY", `party_rejoin_attempt host=${hostCode}`);
+      tauriInvoke("wp_join_music_party", { hostCode }).catch(() => {});
+    }, delayMs);
+  }
 
   function computeAnchorPos(anchor) {
     if (!anchor) return 0;
@@ -397,6 +439,7 @@ export function createWatchPartyController({
   function disconnect() {
     const wp = wpState();
     stopStatusPoll();
+    clearRejoinTimers();
     tauriInvoke("wp_disconnect").catch(() => {});
     wp.connected = false;
     wp.connecting = false;
@@ -594,6 +637,7 @@ export function createWatchPartyController({
     }
     if (rev > 0) wp.partyRev = rev;
     clearTimeout(wpPresenceTimer);
+    clearRejoinTimers();
 
     wp.partyHostCode = incomingHost || wp.partyHostCode || "";
     wp.partyHostName = payload.host_name || wp.partyHostName || wp.partyHostCode;
@@ -743,11 +787,26 @@ export function createWatchPartyController({
       const p = ev && ev.payload;
       if (!p) return;
       const wp = wpState();
+      const wasConnected = Boolean(wp.connected);
       wp.connected = Boolean(p.connected);
       wp.connecting = Boolean(p.connecting);
       wp.error = String(p.error || "");
       if (p.code) wp.myCode = String(p.code);
       if (wp.connected || !wp.connecting) stopStatusPoll();
+      if (!wasConnected && wp.connected) {
+        const myCode = getEffectiveCode();
+        if (wp.partyHostCode && wp.partyHostCode === myCode) {
+          pushPresence(true);
+          setTimeout(() => {
+            const w = wpState();
+            if (w.connected && w.partyHostCode === myCode && state.musicActive) {
+              pushPartyAction("sync");
+            }
+          }, 700);
+        } else if (wp.partyHostCode && wp.partyNeedsRejoin) {
+          attemptPartyRejoin(wp.partyHostCode, 200);
+        }
+      }
       refreshVisibleUi();
     });
 
@@ -755,6 +814,7 @@ export function createWatchPartyController({
       const wp = wpState();
       logWarn("WATCHPARTY", "auth_expired event received");
       stopStatusPoll();
+      clearRejoinTimers();
       const prevUser = wp.username || "";
       wp.token = "";
       wp.connected = false;
@@ -804,6 +864,14 @@ export function createWatchPartyController({
         });
         if (changedNames) scheduleSaveState();
       }
+      if (wp.partyHostCode && wp.partyNeedsRejoin) {
+        const hostEntry = p.friends.find(
+          (lf) => lf && String(lf.code || "").trim().toUpperCase() === wp.partyHostCode
+        );
+        if (hostEntry && hostEntry.online) {
+          attemptPartyRejoin(wp.partyHostCode, 150);
+        }
+      }
       if (isPanelVisible()) rerenderPanelSafe();
     });
 
@@ -851,6 +919,9 @@ export function createWatchPartyController({
         local.name = f.name;
         scheduleSaveState();
       }
+      if (wp.partyHostCode && wp.partyNeedsRejoin && String(f.code).trim().toUpperCase() === wp.partyHostCode && f.online) {
+        attemptPartyRejoin(wp.partyHostCode, 150);
+      }
       if (isPanelVisible()) rerenderPanelSafe();
     });
 
@@ -886,6 +957,14 @@ export function createWatchPartyController({
         const prevRo = isGuestReadOnly();
         wp.partyAllowGuestControl = p.allow_guest_control !== false;
         wp.partyMembers = members;
+        if (members.length === 0) {
+          logWarn("WATCHPARTY", `party_members_empty host=${hostCode} scheduling_rejoin`);
+          wp.partyNeedsRejoin = true;
+          scheduleHostDropTimeout(hostCode);
+          attemptPartyRejoin(hostCode, 3000);
+        } else {
+          clearRejoinTimers();
+        }
         if (prevRo !== isGuestReadOnly()) renderBottomBar();
         if (isPanelVisible() || (state.playerOpen && state.playerKind === "music")) rerenderPanelSafe();
       }
@@ -981,6 +1060,7 @@ export function createWatchPartyController({
       const hostCode = String(wpJoin.dataset.wpJoin || "").trim().toUpperCase();
       if (!hostCode || !wp.connected) return true;
       if (wp.partyHostCode === hostCode) {
+        clearRejoinTimers();
         tauriInvoke("wp_leave_music_party").catch(() => {});
         wp.partyHostCode = "";
         wp.partyHostName = "";
@@ -1016,6 +1096,7 @@ export function createWatchPartyController({
         return true;
       }
       if (a === "leave-party") {
+        clearRejoinTimers();
         tauriInvoke("wp_leave_music_party").catch(() => {});
         wp.partyHostCode = "";
         wp.partyHostName = "";

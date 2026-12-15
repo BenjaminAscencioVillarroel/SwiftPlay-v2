@@ -417,7 +417,7 @@ pub fn wp_connect(
 
                         let stop_write = stop_flag.clone();
                         let write_task = tokio::spawn(async move {
-                            let mut ping_iv = tokio::time::interval(Duration::from_secs(25));
+                            let mut ping_iv = tokio::time::interval(Duration::from_secs(18));
                             ping_iv.tick().await;
                             loop {
                                 if stop_write.load(Ordering::SeqCst) {
@@ -586,6 +586,13 @@ fn handle_incoming_msg(app: &AppHandle, raw: &str) {
             let _ = app.emit("wp-party-state", v);
         }
         "party_members" => {
+            let host = v.get("host_code").and_then(|x| x.as_str()).unwrap_or("");
+            let count = v
+                .get("members")
+                .and_then(|x| x.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            crate::append_app_log("WATCHPARTY", &format!("party_members host={host} count={count}"));
             let _ = app.emit("wp-party-members", v);
         }
         "party_notice" => {
@@ -779,6 +786,11 @@ pub async fn wp_party_sync(
     let clean_host = sanitize_code(&host_code);
     if clean_host.len() < 3 {
         return Ok(false);
+    }
+    if let Ok(mut rt) = wp_state().lock() {
+        if rt.config.code == clean_host {
+            rt.config.music = Some(music.clone());
+        }
     }
     Ok(send_json(json!({
         "type": "party_sync",
