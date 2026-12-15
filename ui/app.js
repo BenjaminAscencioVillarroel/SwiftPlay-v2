@@ -3763,7 +3763,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
         if (!ytmAudioBgPending.has(reqId)) return;
         ytmAudioBgPending.delete(reqId);
         reject(new Error("Tiempo de espera agotado al preparar YouTube Music."));
-      }, 22000);
+      }, 28000);
       ytmAudioBgPending.set(reqId, { resolve, reject, timer });
       tauriInvoke("ytm_resolve_audio_bg", {
         reqId,

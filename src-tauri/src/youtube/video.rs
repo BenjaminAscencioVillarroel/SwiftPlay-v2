@@ -1483,7 +1483,10 @@ for line in sys.stdin:
                 ydl_pool.pop(k, None)
             last_ck_hash = ck_hash
 
-        plans = [(), ("tv", "web_safari")] if mode == "audio" else [(), ("web_safari", "tv")]
+        if mode == "audio":
+            plans = [("tv", "web_safari"), ()] if cfile else [(), ("tv", "web_safari")]
+        else:
+            plans = [(), ("web_safari", "tv")]
         clean = {}
         last_exc = None
         for clients_tuple in plans:
@@ -1795,7 +1798,7 @@ pub(crate) fn run_ytdlp_dump(
             Ok(v) if has_playable_formats(&v, audio_only) => return Ok(v),
             Err(e) => return Err(e),
             Ok(_) => {
-                if started.elapsed() >= Duration::from_secs(12) {
+                if started.elapsed() >= Duration::from_secs(16) {
                     return Err("No se encontraron formatos reproducibles.".into());
                 }
             }
@@ -1806,12 +1809,12 @@ pub(crate) fn run_ytdlp_dump(
     match run_ytdlp_cli_once(ytdlp, url, cookie_str.as_deref(), None) {
         Ok(v) if has_playable_formats(&v, audio_only) => return Ok(v),
         Err(e) => {
-            if started.elapsed() >= Duration::from_secs(12) {
+            if started.elapsed() >= Duration::from_secs(16) {
                 return Err(e);
             }
         }
         Ok(_) => {
-            if started.elapsed() >= Duration::from_secs(12) {
+            if started.elapsed() >= Duration::from_secs(16) {
                 return Err("No se encontraron formatos reproducibles.".into());
             }
         }

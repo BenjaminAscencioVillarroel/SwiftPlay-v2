@@ -1724,13 +1724,7 @@ fn pick_best_hls_audio_uri(master_text: &str) -> Option<(String, i32)> {
     }
 }
 
-fn build_hls_audio_entry(
-    video_id: &str,
-    json: &Value,
-    best_audio_uri: String,
-    best_score: i32,
-    resolver: &str,
-) -> CachedAudioEntry {
+fn extract_player_video_meta(json: &Value, video_id: &str) -> (String, String, u64, String) {
     let vd = json.pointer("/videoDetails").unwrap_or(&Value::Null);
     let title = vd
         .get("title")
@@ -1751,6 +1745,17 @@ fn build_hls_audio_entry(
         .get("thumbnail")
         .map(|v| pick_best_thumb(v, Some(video_id)))
         .unwrap_or_else(|| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", video_id));
+    (title, artist, duration_sec, artwork)
+}
+
+fn build_hls_audio_entry(
+    video_id: &str,
+    json: &Value,
+    best_audio_uri: String,
+    best_score: i32,
+    resolver: &str,
+) -> CachedAudioEntry {
+    let (title, artist, duration_sec, artwork) = extract_player_video_meta(json, video_id);
 
     CachedAudioEntry {
         created: Instant::now(),
@@ -1768,6 +1773,77 @@ fn build_hls_audio_entry(
         duration_sec,
         resolver: resolver.to_string(),
     }
+}
+
+fn pick_direct_adaptive_audio(
+    video_id: &str,
+    json: &Value,
+    ua: &str,
+    resolver: &str,
+) -> Option<CachedAudioEntry> {
+    let fmts = json.pointer("/streamingData/adaptiveFormats")?.as_array()?;
+    let mut best_url = String::new();
+    let mut best_mime = String::from("audio/mp4");
+    let mut best_abr: u64 = 128;
+    let mut best_score: i64 = -1;
+
+    for f in fmts {
+        if f.get("signatureCipher").is_some() || f.get("cipher").is_some() {
+            continue;
+        }
+        let mime_raw = f.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+        if !mime_raw.starts_with("audio/") {
+            continue;
+        }
+        let Some(url) = f.get("url").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let kbps = f
+            .get("averageBitrate")
+            .or_else(|| f.get("bitrate"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            / 1000;
+        let mut score = (kbps as i64) + (crate::youtube::video::original_audio_score(f) as i64);
+        if mime_raw.starts_with("audio/mp4") {
+            score += 500;
+        } else if mime_raw.starts_with("audio/webm") {
+            score += 350;
+        }
+        if score > best_score {
+            best_score = score;
+            best_url = url.to_string();
+            best_abr = kbps.max(64);
+            best_mime = mime_raw
+                .split(';')
+                .next()
+                .unwrap_or("audio/mp4")
+                .trim()
+                .to_string();
+        }
+    }
+
+    if best_url.is_empty() {
+        return None;
+    }
+
+    let (title, artist, duration_sec, artwork) = extract_player_video_meta(json, video_id);
+    Some(CachedAudioEntry {
+        created: Instant::now(),
+        raw_audio_url: best_url,
+        is_hls: false,
+        mime_type: best_mime,
+        bitrate: best_abr,
+        headers: vec![
+            ("Referer".to_string(), "https://www.youtube.com/".to_string()),
+            ("User-Agent".to_string(), ua.to_string()),
+        ],
+        title,
+        artist,
+        artwork,
+        duration_sec,
+        resolver: resolver.to_string(),
+    })
 }
 
 async fn resolve_authenticated_safari_hls_audio(video_id: &str) -> Result<CachedAudioEntry, String> {
@@ -1826,10 +1902,17 @@ async fn resolve_authenticated_safari_hls_audio(video_id: &str) -> Result<Cached
         return Err(format!("Safari HLS {}: {}", status, reason));
     }
 
-    let hls_manifest_url = json
+    let Some(hls_manifest_url) = json
         .pointer("/streamingData/hlsManifestUrl")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| "Sin hlsManifestUrl en Safari HLS".to_string())?;
+    else {
+        if let Some(direct) =
+            pick_direct_adaptive_audio(video_id, &json, SAFARI_UA, "safari-direct-audio")
+        {
+            return Ok(direct);
+        }
+        return Err("Sin hlsManifestUrl en Safari HLS".to_string());
+    };
 
     let m3u8_resp = ytm_resolve_http()
         .get(hls_manifest_url)
@@ -2145,7 +2228,7 @@ pub async fn ytm_resolve_audio(
                 }
             };
             if let Some(n) = existing {
-                let _ = tokio::time::timeout(Duration::from_secs(6), n.notified()).await;
+                let _ = tokio::time::timeout(Duration::from_secs(14), n.notified()).await;
                 {
                     let guard = audio_cache().lock().unwrap();
                     if let Some(cached) = guard.get(&vid) {
@@ -2168,7 +2251,7 @@ pub async fn ytm_resolve_audio(
     };
 
     let vid_resolve = vid.clone();
-    let entry = tokio::time::timeout(Duration::from_secs(18), async move {
+    let entry = tokio::time::timeout(Duration::from_secs(24), async move {
         match resolve_visionos_hls_audio(&vid_resolve).await {
             Ok(e) => Ok(e),
             Err(vision_err) => {
@@ -2181,7 +2264,7 @@ pub async fn ytm_resolve_audio(
                         }
                     }
                 }
-                match tokio::time::timeout(Duration::from_secs(12), resolve_ytdlp_audio(&vid_resolve)).await {
+                match tokio::time::timeout(Duration::from_secs(19), resolve_ytdlp_audio(&vid_resolve)).await {
                     Ok(res) => {
                         if let Err(ref e) = res {
                             crate::append_app_log("YTM", &format!("YTDLP_ERR vid={vid_resolve} err={e}"));
@@ -2198,7 +2281,7 @@ pub async fn ytm_resolve_audio(
     })
     .await
     .map_err(|_| {
-        crate::append_app_log("YTM", &format!("OUTER_TIMEOUT_18S vid={vid}"));
+        crate::append_app_log("YTM", &format!("OUTER_TIMEOUT_24S vid={vid}"));
         "Tiempo de espera agotado al preparar YouTube Music.".to_string()
     })??;
 
