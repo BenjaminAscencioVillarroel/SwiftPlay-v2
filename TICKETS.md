@@ -3,9 +3,14 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 1 · **Resueltos:** 8
+- **Pendientes:** 2 · **Resueltos:** 8
 
 ## 🔴 Tickets Pendientes
+
+### - [ ] #T-BE-2E1P48 · [General] [Mejora / Agregar] [Prioridad: Normal] — volumen
+- **Autor:** BenjaminAscencioVillarroel · **Responsable:** BenjaminAscencioVillarroel · **Creado:** 2026-12-14 23:10
+- **Detalle:**
+  que el ajuste de volumen del atajo golbal del alt y rueda tenga la mimsa logica que el nomral para que nos sea de 5% en %5
 
 ### - [ ] #T-BE-15Q2IY · [Web] [Fallo / Arreglar] [Prioridad: Normal] — botones del header no funcionan bien
 - **Autor:** BenjaminAscencioVillarroel · **Responsable:** BenjaminAscencioVillarroel · **Creado:** 2026-12-14 07:13
@@ -59,6 +64,20 @@
 <!-- SWIFTPLAY_TICKETS_JSON_START
 {
   "items": [
+    {
+      "id": "T-BE-2E1P48",
+      "title": "volumen",
+      "description": "que el ajuste de volumen del atajo golbal del alt y rueda tenga la mimsa logica que el nomral para que nos sea de 5% en %5",
+      "kind": "feature",
+      "platform": "General",
+      "priority": "normal",
+      "status": "pending",
+      "author": "BenjaminAscencioVillarroel",
+      "assignee": "BenjaminAscencioVillarroel",
+      "created_at": "2026-12-14 23:10",
+      "resolved_at": "",
+      "updated_at_ms": 1797300637583
+    },
     {
       "id": "T-BE-15Q2IY",
       "title": "botones del header no funcionan bien",
