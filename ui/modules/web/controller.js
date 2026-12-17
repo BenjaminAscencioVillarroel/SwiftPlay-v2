@@ -350,17 +350,35 @@ export function createWebController({
     }
     if (act === "web-back") {
       const tab = activeWebTab();
-      if (tab && tab.mounted) tauriInvoke("web_back", { tabId: tab.slot }).catch(() => {});
+      if (tab && tab.mounted) {
+        if (tab.viewHome) {
+          tab.viewHome = false;
+          renderTopBar();
+          renderContent(false);
+          updateWebLoadingUi();
+          requestAnimationFrame(() => overlayManager.syncAll(true));
+        }
+        tauriInvoke("web_back", { tabId: tab.slot }).catch(() => {});
+      }
       return true;
     }
     if (act === "web-forward") {
       const tab = activeWebTab();
-      if (tab && tab.mounted) tauriInvoke("web_forward", { tabId: tab.slot }).catch(() => {});
+      if (tab && tab.mounted) {
+        if (tab.viewHome) {
+          tab.viewHome = false;
+          renderTopBar();
+          renderContent(false);
+          updateWebLoadingUi();
+          requestAnimationFrame(() => overlayManager.syncAll(true));
+        }
+        tauriInvoke("web_forward", { tabId: tab.slot }).catch(() => {});
+      }
       return true;
     }
     if (act === "web-reload") {
       const tab = activeWebTab();
-      if (tab && tab.mounted) {
+      if (tab && (tab.mounted || tab.loading)) {
         tab.loading = true;
         updateWebLoadingUi();
         tauriInvoke("web_reload", { tabId: tab.slot }).catch(() => {});

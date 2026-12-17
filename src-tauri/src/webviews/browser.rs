@@ -410,37 +410,76 @@ pub fn web_hide_all(app: AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
-#[tauri::command]
-pub async fn web_back(app: AppHandle, tab_id: usize) -> Result<bool, String> {
+#[derive(Copy, Clone)]
+enum WebNavAction {
+    Back,
+    Forward,
+    Reload,
+}
+
+fn dispatch_web_nav(app: &AppHandle, tab_id: usize, op: WebNavAction) -> Result<bool, String> {
     let label = label_for_tab(tab_id)?;
-    if let Some(wv) = app.get_webview(label) {
-        wv.eval("window.history.back()")
-            .map_err(|e| format!("Error retrocediendo: {}", e))?;
+    let Some(wv) = app.get_webview(label) else {
+        return Ok(false);
+    };
+    let op_name = match op {
+        WebNavAction::Back => "back",
+        WebNavAction::Forward => "forward",
+        WebNavAction::Reload => "reload",
+    };
+    crate::append_app_log("WEB", &format!("nav_{op_name} tab={tab_id}"));
+    crate::core::webview_host::set_webview_memory_low(&wv, false);
+    #[cfg(target_os = "windows")]
+    {
+        let wv_native = wv.clone();
+        let js_fallback = match op {
+            WebNavAction::Back => "window.history.back()",
+            WebNavAction::Forward => "window.history.forward()",
+            WebNavAction::Reload => "window.location.reload()",
+        };
+        let _ = wv.with_webview(move |pw| unsafe {
+            let ok = pw
+                .controller()
+                .CoreWebView2()
+                .and_then(|core| match op {
+                    WebNavAction::Back => core.GoBack(),
+                    WebNavAction::Forward => core.GoForward(),
+                    WebNavAction::Reload => core.Reload(),
+                })
+                .is_ok();
+            if !ok {
+                crate::append_app_log("WEB", &format!("native_{op_name}_fallback tab={tab_id}"));
+                let _ = wv_native.eval(js_fallback);
+            }
+        });
         return Ok(true);
     }
-    Ok(false)
+    #[cfg(not(target_os = "windows"))]
+    {
+        let js = match op {
+            WebNavAction::Back => "window.history.back()",
+            WebNavAction::Forward => "window.history.forward()",
+            WebNavAction::Reload => "window.location.reload()",
+        };
+        wv.eval(js)
+            .map_err(|e| format!("Error en navegación Web: {}", e))?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+pub async fn web_back(app: AppHandle, tab_id: usize) -> Result<bool, String> {
+    dispatch_web_nav(&app, tab_id, WebNavAction::Back)
 }
 
 #[tauri::command]
 pub async fn web_forward(app: AppHandle, tab_id: usize) -> Result<bool, String> {
-    let label = label_for_tab(tab_id)?;
-    if let Some(wv) = app.get_webview(label) {
-        wv.eval("window.history.forward()")
-            .map_err(|e| format!("Error avanzando: {}", e))?;
-        return Ok(true);
-    }
-    Ok(false)
+    dispatch_web_nav(&app, tab_id, WebNavAction::Forward)
 }
 
 #[tauri::command]
 pub async fn web_reload(app: AppHandle, tab_id: usize) -> Result<bool, String> {
-    let label = label_for_tab(tab_id)?;
-    if let Some(wv) = app.get_webview(label) {
-        wv.eval("window.location.reload()")
-            .map_err(|e| format!("Error recargando Web: {}", e))?;
-        return Ok(true);
-    }
-    Ok(false)
+    dispatch_web_nav(&app, tab_id, WebNavAction::Reload)
 }
 
 #[tauri::command]

@@ -3341,7 +3341,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
         <div class="web-top-bar">
           <button class="web-nav-btn" type="button" data-action="web-back" title="Atrás" ${tab && tab.mounted ? "" : "disabled"}>←</button>
           <button class="web-nav-btn" type="button" data-action="web-forward" title="Adelante" ${tab && tab.mounted ? "" : "disabled"}>→</button>
-          <button class="web-nav-btn ${tab && tab.loading ? "spinning" : ""}" type="button" data-action="web-reload" title="Recargar" ${tab && tab.mounted ? "" : "disabled"}>↻</button>
+          <button class="web-nav-btn ${tab && tab.loading ? "spinning" : ""}" type="button" data-action="web-reload" title="Recargar" ${tab && (tab.mounted || tab.loading) ? "" : "disabled"}><span class="web-reload-ico">↻</span></button>
           <button class="web-nav-btn ${!tab || tab.viewHome ? "active" : ""}" type="button" data-action="web-home" title="Inicio (Favoritos)">⌂</button>
           ${tab && !tab.viewHome
             ? `<form class="web-omni-form" id="web-top-form">
@@ -4128,6 +4128,8 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     if (state.fullscreen) pingFullscreenControls();
   });
 
+  let suppressWebHeaderClickUntil = 0;
+
   document.addEventListener("mousedown", (e) => {
     if (state.recordingHotkey) {
       const mouseCombo = formatCapturedMouse(e);
@@ -4150,6 +4152,20 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     if (state.fullscreen) pingFullscreenControls();
     if (e.button !== 0) return;
     const targetEl = e.target instanceof Element ? e.target : (e.target && e.target.parentElement);
+    const webImmediate = targetEl && targetEl.closest(".web-top-bar [data-action]:not(:disabled), .web-top-bar [data-open-modal]:not(:disabled), .web-tabstrip [data-action]:not(:disabled)");
+    if (webImmediate) {
+      e.preventDefault();
+      suppressWebHeaderClickUntil = performance.now() + 450;
+      if (webImmediate.dataset.openModal) {
+        state.modal = webImmediate.dataset.openModal;
+        renderModal();
+        return;
+      }
+      if (webImmediate.dataset.action) {
+        webCtrl.handleWebAction(webImmediate.dataset.action, webImmediate, e);
+        return;
+      }
+    }
     if (!targetEl || !targetEl.closest("[data-sp-drag]")) return;
     if (targetEl.closest("button, input, select, a, .search-wrap, .user-chip, .subtab-pill, .tab-group, .dc-top-actions, .top-update-status, .tool-btn, .win-controls, .web-omni-form")) return;
     if (e.detail === 2) {
@@ -4163,6 +4179,15 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
   });
 
   document.addEventListener("click", (e) => {
+    if (
+      performance.now() < suppressWebHeaderClickUntil &&
+      e.target.closest(".web-top-bar, .web-tabstrip") &&
+      !e.target.closest("#web-top-form")
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (!e.target.closest("#pip-vol-wrap")) {
       const vw = document.getElementById("pip-vol-wrap");
       if (vw) vw.classList.remove("open");

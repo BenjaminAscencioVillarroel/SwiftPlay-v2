@@ -40,6 +40,7 @@ Documentación técnica del navegador integrado de 3 pestañas, favoritos, histo
 ## 3. Comandos Tauri y eventos
 
 ### Comandos (`webviews::browser::*`)
+* **Comandos de navegación y ciclo de vida (`webviews::browser::*`):** `web_back(tab_id)` / `web_forward(tab_id)` / `web_reload(tab_id)` reactivan la memoria normal del WebView2 hijo y ejecutan navegación nativa `ICoreWebView2::{GoBack, GoForward, Reload}` (con fallback JS); en UI `.web-top-bar` y `.web-tabstrip` despachan en `mousedown` para evitar clics perdidos por re-renders entre `mousedown` y `click`.
 * `web_open(tab_id, url, x, y, width, height, visible)`
 * `web_navigate(tab_id, url)`
 * `web_set_bounds(tab_id, x, y, width, height, visible)`

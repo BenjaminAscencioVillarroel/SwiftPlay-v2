@@ -7,6 +7,7 @@
   border-radius: 8px; border: 1px solid var(--border);
   background: var(--surface1); color: var(--text);
   font-size: 13px; font-weight: 700; cursor: pointer;
+  user-select: none;
   display: inline-flex; align-items: center; justify-content: center;
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
 }
@@ -23,12 +24,17 @@
 .web-nav-btn.fav-on {
   color: #FBBF24; border-color: rgba(251, 191, 36, 0.45);
 }
+.web-reload-ico {
+  display: inline-block; line-height: 1;
+}
 .web-nav-btn.spinning {
   color: #38BDF8;
+}
+.web-nav-btn.spinning .web-reload-ico {
   animation: spin 900ms linear infinite;
 }
 .web-close-pill {
-  white-space: nowrap; flex-shrink: 0;
+  white-space: nowrap; flex-shrink: 0; user-select: none;
 }
 .web-omni-form {
   flex: 1 1 200px; min-width: 100px; max-width: 480px; display: flex;
@@ -56,7 +62,7 @@
   display: flex; align-items: center; gap: 7px;
   height: 100%; min-width: 0; padding: 0 10px 0 12px;
   border-right: 1px solid var(--border);
-  cursor: pointer; position: relative;
+  cursor: pointer; position: relative; user-select: none;
   transition: background 140ms ease, color 140ms ease;
 }
 .web-tab:last-of-type, .web-tab-empty:last-of-type {
