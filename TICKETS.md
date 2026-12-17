@@ -3,7 +3,7 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 3 · **Resueltos:** 8
+- **Pendientes:** 1 · **Resueltos:** 10
 
 ## 🔴 Tickets Pendientes
 
@@ -12,19 +12,19 @@
 - **Detalle:**
   aveces no lo toma y no sabemos porque
 
-### - [ ] #T-BE-2E1P48 · [General] [Mejora / Agregar] [Prioridad: Normal] — volumen
-- **Autor:** BenjaminAscencioVillarroel · **Responsable:** BenjaminAscencioVillarroel · **Creado:** 2026-12-14 23:10
-- **Detalle:**
-  que el ajuste de volumen del atajo golbal del alt y rueda tenga la mimsa logica que el nomral para que nos sea de 5% en %5
-
-### - [ ] #T-BE-15Q2IY · [Web] [Fallo / Arreglar] [Prioridad: Normal] — botones del header no funcionan bien
-- **Autor:** BenjaminAscencioVillarroel · **Responsable:** BenjaminAscencioVillarroel · **Creado:** 2026-12-14 07:13
-- **Detalle:**
-  aveces los botones les hago clik y no los toma o se demoran en cumplir las funciones
-
 ---
 
 ## ✅ Tickets Resueltos
+
+### - [x] #T-BE-15Q2IY · [Web] [Fallo / Arreglar] — botones del header no funcionan bien
+- **Autor:** BenjaminAscencioVillarroel · **Responsable:** BenjaminAscencioVillarroel · **Resuelto:** 2026-12-17 01:10
+- **Detalle:**
+  aveces los botones les hago clik y no los toma o se demoran en cumplir las funciones
+
+### - [x] #T-BE-2E1P48 · [General] [Mejora / Agregar] — volumen
+- **Autor:** BenjaminAscencioVillarroel · **Responsable:** BenjaminAscencioVillarroel · **Resuelto:** 2026-12-17 01:05
+- **Detalle:**
+  que el ajuste de volumen del atajo golbal del alt y rueda tenga la mimsa logica que el nomral para que nos sea de 5% en %5
 
 ### - [x] #T-BE-YWMS55 · [General] [Mejora / Agregar] — reinicio
 - **Autor:** BenjaminAscencioVillarroel · **Resuelto:** 2026-12-14 04:32
@@ -84,32 +84,32 @@
       "updated_at_ms": 1797471837241
     },
     {
-      "id": "T-BE-2E1P48",
-      "title": "volumen",
-      "description": "que el ajuste de volumen del atajo golbal del alt y rueda tenga la mimsa logica que el nomral para que nos sea de 5% en %5",
-      "kind": "feature",
-      "platform": "General",
-      "priority": "normal",
-      "status": "pending",
-      "author": "BenjaminAscencioVillarroel",
-      "assignee": "BenjaminAscencioVillarroel",
-      "created_at": "2026-12-14 23:10",
-      "resolved_at": "",
-      "updated_at_ms": 1797300637583
-    },
-    {
       "id": "T-BE-15Q2IY",
       "title": "botones del header no funcionan bien",
       "description": "aveces los botones les hago clik y no los toma o se demoran en cumplir las funciones",
       "kind": "bug",
       "platform": "Web",
       "priority": "normal",
-      "status": "pending",
+      "status": "resolved",
       "author": "BenjaminAscencioVillarroel",
       "assignee": "BenjaminAscencioVillarroel",
       "created_at": "2026-12-14 07:13",
-      "resolved_at": "",
-      "updated_at_ms": 1797243211679
+      "resolved_at": "2026-12-17 01:10",
+      "updated_at_ms": 1797480611511
+    },
+    {
+      "id": "T-BE-2E1P48",
+      "title": "volumen",
+      "description": "que el ajuste de volumen del atajo golbal del alt y rueda tenga la mimsa logica que el nomral para que nos sea de 5% en %5",
+      "kind": "feature",
+      "platform": "General",
+      "priority": "normal",
+      "status": "resolved",
+      "author": "BenjaminAscencioVillarroel",
+      "assignee": "BenjaminAscencioVillarroel",
+      "created_at": "2026-12-14 23:10",
+      "resolved_at": "2026-12-17 01:05",
+      "updated_at_ms": 1797480340873
     },
     {
       "id": "T-BE-YWMS55",
