@@ -3,9 +3,14 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 2 · **Resueltos:** 8
+- **Pendientes:** 3 · **Resueltos:** 8
 
 ## 🔴 Tickets Pendientes
+
+### - [ ] #T-BE-62596Y · [Discord] [Fallo / Arreglar] [Prioridad: Normal] — arreglar microfono discord
+- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-16 22:43
+- **Detalle:**
+  aveces no lo toma y no sabemos porque
 
 ### - [ ] #T-BE-2E1P48 · [General] [Mejora / Agregar] [Prioridad: Normal] — volumen
 - **Autor:** BenjaminAscencioVillarroel · **Responsable:** BenjaminAscencioVillarroel · **Creado:** 2026-12-14 23:10
@@ -64,6 +69,20 @@
 <!-- SWIFTPLAY_TICKETS_JSON_START
 {
   "items": [
+    {
+      "id": "T-BE-62596Y",
+      "title": "arreglar microfono discord",
+      "description": "aveces no lo toma y no sabemos porque",
+      "kind": "bug",
+      "platform": "Discord",
+      "priority": "normal",
+      "status": "pending",
+      "author": "BenjaminAscencioVillarroel",
+      "assignee": "",
+      "created_at": "2026-12-16 22:43",
+      "resolved_at": "",
+      "updated_at_ms": 1797471837241
+    },
     {
       "id": "T-BE-2E1P48",
       "title": "volumen",
