@@ -12,7 +12,7 @@ Cliente de escritorio nativo para Windows construido con **Rust + Tauri 2 + ES M
 - **Twitch y Kick:** directos, búsqueda, estado de canales favoritos, categorías de Kick, proxy HTTP/HLS local y **Live Chat** en tiempo real (IRC Twitch / Pusher Kick) sincronizado con la latencia del stream.
 - **Discord Web y Gemini Web bajo demanda:** WebViews hijos montados solo al abrirse e hibernables (`0 MB`), con autoconexión opcional, badge de no leídos y filtro de notificaciones para Discord.
 - **Navegador Web integrado (máx. 3 pestañas):** marcadores, historial de 15 URLs con borrado y hibernación independiente.
-- **Tickets colaborativos y Ajustes avanzados:** tablero sincronizado sobre [`TICKETS.md`](TICKETS.md), temas sólidos/personalizados, seguimiento de tema de Windows, velocidades de animación independientes (UI general y YT Music), Mini-PiP arrastrable/redimensionable y atajos globales Windows (teclado, Mouse4/Mouse5 y **`Alt+Rueda`** para ajustar volumen ±5% con HUD).
+- **Tickets colaborativos y Ajustes avanzados:** tablero sincronizado sobre [`TICKETS.md`](TICKETS.md), temas sólidos/personalizados, seguimiento de tema de Windows, velocidades de animación independientes (UI general y YT Music), Mini-PiP arrastrable/redimensionable y atajos globales Windows (teclado, Mouse4/Mouse5 y **`Alt+Rueda`** con aceleración adaptativa `1% → 3% → 5%` + HUD).
 - **Shell nativo e integración Windows:** ventana sin bordes con menú superior compacto, monitor de CPU/GPU/RAM + ID de commit compilado en la barra lateral, bandeja del sistema, inicio automático opcional con Windows, updater en segundo plano desde el header y desinstalador completo.
 
 ---

@@ -41,8 +41,8 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     ["music_toggle", "Pausar / reanudar YT Music"],
     ["music_next", "Siguiente canción en YT Music"],
     ["music_prev", "Canción anterior en YT Music"],
-    ["vol_up", "Subir volumen +5% (música / video / directo)"],
-    ["vol_down", "Bajar volumen -5% (música / video / directo)"],
+    ["vol_up", "Subir volumen adaptativo 1%→5% (música / video / directo)"],
+    ["vol_down", "Bajar volumen adaptativo 1%→5% (música / video / directo)"],
   ];
 
   const state = {
@@ -3932,7 +3932,6 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       } else if (act === "music_prev") {
         stepMusic(-1);
       } else if (act === "vol_up" || act === "vol_down") {
-        const delta = act === "vol_up" ? 5 : -5;
         const hasVideoPlaying = Boolean(state.playingVideo && !state.paused);
         const hasMusicPlaying = Boolean(state.musicActive && !state.musicPaused);
         let targetDeck = "music";
@@ -3942,32 +3941,7 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
         else if (state.musicActive && state.playingMusic) targetDeck = "music";
         else if (state.playingVideo) targetDeck = "video";
 
-        if (targetDeck === "video") {
-          const cur = state.muted ? 0 : Number(state.volume ?? 75);
-          const next = Math.max(0, Math.min(100, cur + delta));
-          state.volume = next;
-          state.muted = next === 0;
-          scheduleSaveState();
-          syncVideoElementState();
-          showVideoHud(next === 0 ? "🔇 Silenciado" : `🔊 ${next}%`);
-        } else {
-          const cur = state.musicMuted ? 0 : Number(state.musicVolume ?? 75);
-          const next = Math.max(0, Math.min(100, cur + delta));
-          state.musicVolume = next;
-          state.musicMuted = next === 0;
-          scheduleSaveState();
-          syncMusicElementState({ skipWpSync: true });
-          const mHud = document.getElementById("music-vol-hud");
-          if (mHud) {
-            mHud.textContent = next === 0 ? "🔇 Silenciado" : `🔊 ${next}%`;
-            mHud.classList.add("show");
-            clearTimeout(volHudTimer);
-            volHudTimer = setTimeout(() => {
-              const h = document.getElementById("music-vol-hud");
-              if (h) h.classList.remove("show");
-            }, 900);
-          }
-        }
+        applyAdaptiveVolumeWheel(act === "vol_up" ? -1 : 1, targetDeck);
       }
     });
 
@@ -5149,13 +5123,15 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
     const step = elapsed < 700 ? 1 : elapsed < 1500 ? 3 : 5;
     const dir = deltaY < 0 ? 1 : -1;
     if (target === "music") {
-      state.musicMuted = false;
-      state.musicVolume = Math.max(0, Math.min(100, state.musicVolume + dir * step));
+      const cur = state.musicMuted ? 0 : Number(state.musicVolume ?? 75);
+      const next = Math.max(0, Math.min(100, cur + dir * step));
+      state.musicVolume = next;
+      state.musicMuted = next === 0;
       scheduleSaveState();
       syncMusicElementState({ skipWpSync: true });
       const mHud = document.getElementById("music-vol-hud");
       if (mHud) {
-        mHud.textContent = `${state.musicVolume === 0 ? "🔇" : "🔊"} ${state.musicVolume}%`;
+        mHud.textContent = next === 0 ? "🔇 Silenciado" : `🔊 ${next}%`;
         mHud.classList.add("show");
         clearTimeout(volHudTimer);
         volHudTimer = setTimeout(() => {
@@ -5165,20 +5141,13 @@ import { createWatchPartyController } from "./modules/watchparty/controller.js";
       }
       return;
     }
-    state.muted = false;
-    state.volume = Math.max(0, Math.min(100, state.volume + dir * step));
+    const cur = state.muted ? 0 : Number(state.volume ?? 75);
+    const next = Math.max(0, Math.min(100, cur + dir * step));
+    state.volume = next;
+    state.muted = next === 0;
     scheduleSaveState();
     syncVideoElementState();
-    const hud = document.getElementById("video-vol-hud");
-    if (hud) {
-      hud.textContent = `${state.volume === 0 ? "🔇" : "🔊"} ${state.volume}%`;
-      hud.classList.add("show");
-      clearTimeout(volHudTimer);
-      volHudTimer = setTimeout(() => {
-        const h = document.getElementById("video-vol-hud");
-        if (h) h.classList.remove("show");
-      }, 900);
-    }
+    showVideoHud(next === 0 ? "🔇 Silenciado" : `🔊 ${next}%`);
   }
 
   document.addEventListener(

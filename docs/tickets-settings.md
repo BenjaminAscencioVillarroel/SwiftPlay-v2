@@ -32,7 +32,7 @@ Documentación técnica del tablero de tickets (`TICKETS.md`), los modales de aj
   * **`services` (`Servicios`)**: activar/apagar los servicios de `SP.PLATFORMS` (`data-toggle-svc`) para ocultarlos de la rotación y liberar recursos.
   * **`playback` (`Reproducción`)**: calidad por defecto en directos, avisos de favoritos en directo y sonido/volumen de notificación.
   * **`social` (`Discord y WP`)**: autoconexión Discord, filtro de notificaciones Discord (`MDs`/`canales`), URL del servidor WatchParty, permisos de invitados y botón **Abrir copia test** (`spawn_wp_test_instance`).
-  * **`hotkeys` (`Atajos`)**: grabador de atajos globales (teclado, Mouse4/Mouse5 y rueda de ratón como `Alt+WheelUp`/`Alt+WheelDown` para volumen ±5% con HUD en el reproductor activo) y botón `Restaurar`.
+  * **`hotkeys` (`Atajos`)**: grabador de atajos globales (teclado, Mouse4/Mouse5 y rueda de ratón como `Alt+WheelUp`/`Alt+WheelDown` para volumen adaptativo `1% → 3% → 5%` con HUD en el reproductor activo) y botón `Restaurar`.
 * `"shortcuts"`: tabla de atajos internos y globales asignados.
 * `"web-history"`: lista de las últimas 15 URLs de Web con borrado individual o total.
 * Al abrir o cerrar cualquier modal, `renderModal()` llama a `overlayManager.syncAll(false)` para ocultar cualquier WebView hijo (`discord`, `gemini`, `web`) debajo del modal.
