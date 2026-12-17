@@ -3,18 +3,20 @@
 > Este archivo se sincroniza automáticamente con el apartado **Tickets** dentro de SwiftPlay v2 y con la rama `tickets` de GitHub.
 > Cuando el usuario pida revisar los tickets, lee la sección **Tickets Pendientes**, resuelve cada punto sin degradar el rendimiento y marca su casilla como `- [x]` (o cambia `status` a `"resolved"`).
 
-- **Pendientes:** 1 · **Resueltos:** 10
+- **Pendientes:** 0 · **Resueltos:** 11
 
 ## 🔴 Tickets Pendientes
 
-### - [ ] #T-BE-62596Y · [Discord] [Fallo / Arreglar] [Prioridad: Normal] — arreglar microfono discord
-- **Autor:** BenjaminAscencioVillarroel · **Creado:** 2026-12-16 22:43
-- **Detalle:**
-  aveces no lo toma y no sabemos porque
+*(No hay tickets pendientes en este momento.)*
 
 ---
 
 ## ✅ Tickets Resueltos
+
+### - [x] #T-BE-62596Y · [Discord] [Fallo / Arreglar] — arreglar microfono discord [Irresoluble · limitación externa de Discord Web]
+- **Autor:** BenjaminAscencioVillarroel · **Resuelto:** 2026-12-17 01:26
+- **Detalle:**
+  aveces no lo toma y no sabemos porque — [Cerrado como irresoluble: el problema ocurre en Discord Web / WebRTC (también reproducible en Chrome) y solo está resuelto en la app oficial nativa de Discord, fuera del alcance de SwiftPlay.]
 
 ### - [x] #T-BE-15Q2IY · [Web] [Fallo / Arreglar] — botones del header no funcionan bien
 - **Autor:** BenjaminAscencioVillarroel · **Responsable:** BenjaminAscencioVillarroel · **Resuelto:** 2026-12-17 01:10
@@ -71,17 +73,17 @@
   "items": [
     {
       "id": "T-BE-62596Y",
-      "title": "arreglar microfono discord",
-      "description": "aveces no lo toma y no sabemos porque",
+      "title": "arreglar microfono discord [Irresoluble · limitación externa de Discord Web]",
+      "description": "aveces no lo toma y no sabemos porque — [Cerrado como irresoluble: el problema ocurre en Discord Web / WebRTC (también reproducible en Chrome) y solo está resuelto en la app oficial nativa de Discord, fuera del alcance de SwiftPlay.]",
       "kind": "bug",
       "platform": "Discord",
       "priority": "normal",
-      "status": "pending",
+      "status": "resolved",
       "author": "BenjaminAscencioVillarroel",
       "assignee": "",
       "created_at": "2026-12-16 22:43",
-      "resolved_at": "",
-      "updated_at_ms": 1797471837241
+      "resolved_at": "2026-12-17 01:26",
+      "updated_at_ms": 1797481615256
     },
     {
       "id": "T-BE-15Q2IY",
